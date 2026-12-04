@@ -39,7 +39,8 @@ export const ROLE_LABELS: Record<string, string> = {
   TENANT: "Tenant",
   PROPERTY_AGENT: "Property Agent",
   SERVICE_PROVIDER: "Service Provider",
+  SALES: "Sales",
 };
 
-export const STAFF_ROLES = ["SUPER_ADMIN", "ADMIN", "FINANCE_ADMIN", "PROPERTY_MANAGER", "SUPPORT", "MODERATOR", "VIEWER"] as const;
+export const STAFF_ROLES = ["SUPER_ADMIN", "ADMIN", "FINANCE_ADMIN", "SALES", "PROPERTY_MANAGER", "SUPPORT", "MODERATOR", "VIEWER"] as const;
 export const ALL_ROLES = [...STAFF_ROLES, "LANDLORD", "TENANT", "PROPERTY_AGENT", "SERVICE_PROVIDER"] as const;

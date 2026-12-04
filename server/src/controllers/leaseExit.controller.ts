@@ -1,3 +1,4 @@
+import { onLeaseClosed } from "../services/billing/hooks";
 import type { LeaseExitRequest, LeaseExitUndo, Prisma } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
@@ -111,6 +112,7 @@ async function closeByAgreement(exitId: string): Promise<boolean> {
     return true;
   });
   if (!closed) return false;
+  await onLeaseClosed(lease);
 
   await evaluateForUser(lease.tenantId);
   const name = lease.property.title ?? lease.property.code;

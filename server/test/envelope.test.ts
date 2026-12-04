@@ -23,6 +23,15 @@ describe("v1 response envelope", () => {
   });
 });
 
+describe("billing errors", () => {
+  it("402 PLAN_REQUIRED keeps feature, suggestedPlan and reason in details", () => {
+    expect(errorCodeFor(402, "PLAN_REQUIRED")).toBe("PLAN_REQUIRED");
+    expect(errorCodeFor(400, "COUPON_INVALID")).toBe("COUPON_INVALID");
+    const env = toEnvelope(402, { error: { reason: "PLAN_REQUIRED", message: "Upgrade your plan to use this feature.", feature: "inspections", suggestedPlan: "PRO" } });
+    expect(env).toMatchObject({ success: false, errorCode: "PLAN_REQUIRED", details: { feature: "inspections", suggestedPlan: "PRO" } });
+  });
+});
+
 describe("secure upload validation", () => {
   it("recognises real file signatures only", () => {
     expect(sniffMime(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");

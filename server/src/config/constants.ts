@@ -53,6 +53,8 @@ export const RATE_LIMITS = {
   REFERRAL_LOOKUP: { limit: 60, windowMs: 60 * 60 * 1000 },
   WALLET_REDEEM: { limit: 10, windowMs: 60 * 60 * 1000 },
   WALLET_TOPUP: { limit: 20, windowMs: 60 * 60 * 1000 },
+  BILLING_CHECKOUT: { limit: 30, windowMs: 60 * 60 * 1000 },
+  BILLING_QUOTE: { limit: 120, windowMs: 60 * 60 * 1000 },
 } as const;
 
 /** Machine-readable reasons returned in error responses (error.reason). The web app maps these to friendly text. */
@@ -101,6 +103,14 @@ export const REASONS = {
   MAINTENANCE_MODE: "MAINTENANCE_MODE",
   FEATURE_DISABLED: "FEATURE_DISABLED",
   LOGIN_METHOD_DISABLED: "LOGIN_METHOD_DISABLED",
+  /** Billing. PLAN_REQUIRED is always HTTP 402 with details { feature, suggestedPlan, reason }. */
+  PLAN_REQUIRED: "PLAN_REQUIRED",
+  COUPON_INVALID: "COUPON_INVALID",
+  QUOTE_INVALID: "QUOTE_INVALID",
+  PAYMENT_FAILED: "PAYMENT_FAILED",
+  PAYMENT_PENDING: "PAYMENT_PENDING",
+  PAYMENT_NOT_VERIFIED: "PAYMENT_NOT_VERIFIED",
+  REFUND_NOT_ALLOWED: "REFUND_NOT_ALLOWED",
 } as const;
 export type Reason = (typeof REASONS)[keyof typeof REASONS];
 

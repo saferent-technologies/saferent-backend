@@ -16,7 +16,7 @@ import { boundingBox, distanceMeters } from "../nearby";
 import { fail } from "../../lib/errors";
 import { REASONS } from "../../config/constants";
 
-const PUBLIC: Prisma.PropertyWhereInput = { publicationStatus: "PUBLISHED", activeStatus: "ACTIVE" };
+const PUBLIC: Prisma.PropertyWhereInput = { publicationStatus: "PUBLISHED", activeStatus: "ACTIVE", billingHidden: false };
 
 /**
  * GET /api/v1/browse — published listings with availability search. Rent filters use the

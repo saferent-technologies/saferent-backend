@@ -16,6 +16,7 @@ import { me } from "../middleware/auth";
 import { ID_PREFIX } from "../properties/catalog";
 import { nextCode } from "../properties/ids";
 import { creditWallet } from "../services/referral.service";
+import { billingWebhook } from "../services/billing/webhooks";
 
 /*
  * Wallet top-ups ("Add money") through payment gateways.
@@ -190,6 +191,14 @@ export async function cancelTopup(req: Request, res: Response): Promise<void> {
  */
 export async function razorpayWebhook(req: Request, res: Response): Promise<void> {
   const raw = (req as Request & { rawBody?: Buffer }).rawBody;
+  // Billing (plans / add-ons) first: it has its own secret, dedupe and retry rules.
+  if (raw) {
+    const billing = await billingWebhook(raw, req.get("x-razorpay-signature"), req.get("x-razorpay-event-id"), req.body);
+    if (billing.handled) {
+      res.status(billing.status).json({ ok: billing.status === 200 });
+      return;
+    }
+  }
   if (!raw || !verifyWebhookSignature(raw, req.get("x-razorpay-signature"), env.RAZORPAY_WEBHOOK_SECRET ?? "")) {
     res.status(400).json({ ok: false });
     return;

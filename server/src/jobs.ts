@@ -9,6 +9,7 @@ import { processVisitReminders } from "./properties/controllers/visitBooking.con
 import { processSafetyReminders } from "./properties/controllers/safety.controller";
 import { processDocumentExpiry } from "./properties/controllers/compliance.controller";
 import { processSmartRentReminders } from "./properties/controllers/smart.controller";
+import { runBillingJobs } from "./services/billing/jobs";
 
 /** Search-suggestion places are rebuilt from the properties at most once an hour (safety net). */
 let lastLocationsRebuild = 0;
@@ -41,6 +42,7 @@ async function runOnce(): Promise<void> {
     ["safety-reminders", processSafetyReminders],
     ["document-expiry", processDocumentExpiry],
     ["smart-rent-reminders", () => processSmartRentReminders()],
+    ["billing", () => runBillingJobs()],
   ] as const) {
     try {
       await job();

@@ -20,6 +20,7 @@ export const ROLES = [
   "TENANT",
   "PROPERTY_AGENT",
   "SERVICE_PROVIDER",
+  "SALES",
 ] as const;
 export type RoleKey = (typeof ROLES)[number];
 
@@ -48,6 +49,7 @@ export const ROLE_INFO: Record<RoleKey, RoleInfo> = {
   TENANT: { name: "Tenant", description: "Renter: browse, apply, pay rent and raise requests.", rank: 10, isStaff: false, selfSignup: true },
   PROPERTY_AGENT: { name: "Property Agent", description: "Assigned listings, enquiries and property visits.", rank: 15, isStaff: false, selfSignup: false },
   SERVICE_PROVIDER: { name: "Service Provider", description: "Assigned maintenance jobs.", rank: 15, isStaff: false, selfSignup: false },
+  SALES: { name: "Sales", description: "Landlord plans: coupons, offers and trials.", rank: 30, isStaff: true, selfSignup: false },
 };
 
 export interface PermissionInfo {
@@ -116,6 +118,19 @@ export const PERMISSIONS = {
   "maintenance.manage": { category: "Maintenance", description: "Assign providers and close requests" },
   "maintenance.work": { category: "Maintenance", description: "Accept jobs, update status, upload photos, submit charges" },
 
+  "billing.view": { category: "Billing", description: "View landlord plans, subscriptions, payments and the billing dashboard" },
+  "billing.plans.manage": { category: "Billing", description: "Edit plans, prices, features and add-ons" },
+  "billing.settings.manage": { category: "Billing", description: "Edit billing settings (GST, grace, invoices, gateway keys)" },
+  "billing.coupons.manage": { category: "Billing", description: "Create, edit, assign and pause coupons" },
+  "billing.coupons.approve": { category: "Billing", description: "Approve large coupons created by someone else" },
+  "billing.subscriptions.manage": { category: "Billing", description: "Change plans, add seats, cancel, grant complimentary plans" },
+  "billing.subscriptions.extend": { category: "Billing", description: "Extend a landlord's plan by a few days (support limit)" },
+  "billing.trials.grant": { category: "Billing", description: "Grant trial plans (up to the sales limit)" },
+  "billing.free_slots.reset": { category: "Billing", description: "Reset a person's free property chance" },
+  "billing.refunds.manage": { category: "Billing", description: "Issue full or partial refunds" },
+  "billing.invoices.manage": { category: "Billing", description: "Download and resend invoices, GST reports" },
+  "billing.audit.view": { category: "Billing", description: "View the billing audit log" },
+
   "support.create": { category: "Support", description: "Raise support tickets / complaints" },
   "support.manage": { category: "Support", description: "Handle, assign and resolve support tickets" },
 } as const satisfies Record<string, PermissionInfo>;
@@ -140,6 +155,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Matrix> = {
 
   ADMIN: {
     ...BASE,
+    "billing.view": "ALL",
     "referrals.manage": "ALL",
     "reviews.moderate": "ALL",
     "property_types.manage": "ALL",
@@ -181,6 +197,11 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Matrix> = {
     "refunds.manage": "ALL",
     "commissions.manage": "ALL",
     "finance.reports": "ALL",
+    "billing.view": "ALL",
+    "billing.coupons.approve": "ALL",
+    "billing.refunds.manage": "ALL",
+    "billing.invoices.manage": "ALL",
+    "billing.audit.view": "ALL",
   },
 
   PROPERTY_MANAGER: {
@@ -202,6 +223,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Matrix> = {
     ...BASE,
     "support.manage": "ALL",
     "properties.view": "ALL",
+    "billing.view": "ALL",
+    "billing.subscriptions.extend": "ALL",
+    "billing.free_slots.reset": "ALL",
+    "billing.invoices.manage": "ALL",
   },
 
   MODERATOR: {
@@ -266,6 +291,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Matrix> = {
     ...BASE,
     "maintenance.view": "ASSIGNED",
     "maintenance.work": "ASSIGNED",
+  },
+
+  SALES: {
+    ...BASE,
+    "users.view": "ALL",
+    "billing.view": "ALL",
+    "billing.coupons.manage": "ALL",
+    "billing.trials.grant": "ALL",
   },
 };
 

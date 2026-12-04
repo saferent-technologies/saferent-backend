@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BadgePercent,
   Building2,
   ClipboardCheck,
   ClipboardList,
@@ -43,7 +44,7 @@ export interface NavItem {
 /** Roles that use maintenance day to day (their own requests / jobs / assigned properties). */
 const CUSTOMER_ROLES = ["LANDLORD", "TENANT", "SERVICE_PROVIDER", "PROPERTY_AGENT", "PROPERTY_MANAGER"];
 /** Back-office roles: see maintenance only as an oversight list under Operations. */
-const STAFF_ROLES = ["SUPER_ADMIN", "ADMIN", "FINANCE_ADMIN", "SUPPORT", "MODERATOR", "VIEWER"];
+const STAFF_ROLES = ["SUPER_ADMIN", "ADMIN", "FINANCE_ADMIN", "SALES", "SUPPORT", "MODERATOR", "VIEWER"];
 
 export interface NavGroup {
   label: string;
@@ -63,18 +64,40 @@ export const NAVIGATION: NavGroup[] = [
     ],
   },
   {
-    label: "Rentals",
+    label: "Users",
+    items: [
+      { to: "/users", label: "Users", icon: Users, anyOf: ["users.view", "payments.view", "rent.view", "wallet.adjust", "support.manage"], labelFor: { FINANCE_ADMIN: "Customers", SUPPORT: "Customers" } },
+      { to: "/admin/kyc", label: "Owner verification", icon: UserCheck, anyOf: ["users.manage"] },
+      { to: "/admin/kyc-settings", label: "Verification settings", icon: UserCheck, anyOf: [], roles: ["SUPER_ADMIN"] },
+      { to: "/roles", label: "Roles & permissions", icon: KeyRound, anyOf: ["roles.manage"] },
+    ],
+  },
+  {
+    label: "Properties",
     items: [
       { to: "/browse", label: "Find a home", icon: Search, anyOf: ["applications.create"], roles: ["TENANT"] },
       { to: "/properties", label: "Properties", icon: Building2, anyOf: ["properties.view"], labelFor: { LANDLORD: "My properties", PROPERTY_MANAGER: "Assigned properties", PROPERTY_AGENT: "My listings" } },
+      { to: "/moderation", label: "Moderation", icon: ClipboardCheck, anyOf: ["listings.approve", "documents.verify", "fraud.manage"] },
+      { to: "/review-moderation", label: "Review moderation", icon: Star, anyOf: ["reviews.moderate"] },
+      { to: "/property-types", label: "Property types", icon: Building2, anyOf: ["property_types.manage"] },
+    ],
+  },
+  {
+    label: "Rentals",
+    items: [
       { to: "/applications", label: "Applications", icon: ClipboardList, anyOf: ["applications.view"], labelFor: { TENANT: "My applications" } },
       { to: "/leases", label: "Leases", icon: FileSignature, anyOf: ["leases.view"], labelFor: { TENANT: "My rental" } },
-      { to: "/my-documents", label: "Property documents", icon: FileText, anyOf: ["leases.view"], roles: ["TENANT"] },
-      { to: "/verify", label: "Owner verification", icon: ShieldCheck, anyOf: [], roles: ["LANDLORD"] },
-      { to: "/reviews", label: "Reviews", icon: Star, anyOf: ["leases.view"], roles: ["LANDLORD", "TENANT"] },
-      { to: "/referrals", label: "Refer & earn", icon: Gift, anyOf: ["leases.view"], roles: ["LANDLORD", "TENANT"] },
       { to: "/enquiries", label: "Enquiries & visits", icon: MessageSquare, anyOf: ["enquiries.manage", "visits.manage"] },
+      { to: "/my-documents", label: "Property documents", icon: FileText, anyOf: ["leases.view"], roles: ["TENANT"] },
+      { to: "/reviews", label: "Reviews", icon: Star, anyOf: ["leases.view"], roles: ["LANDLORD", "TENANT"] },
+    ],
+  },
+  {
+    label: "Maintenance & support",
+    items: [
       { to: "/maintenance", label: "Maintenance", icon: Wrench, anyOf: ["maintenance.view"], roles: CUSTOMER_ROLES, labelFor: { SERVICE_PROVIDER: "My jobs" } },
+      { to: "/maintenance", label: "Maintenance (all)", icon: Wrench, anyOf: ["maintenance.view"], roles: STAFF_ROLES },
+      { to: "/support", label: "Support", icon: LifeBuoy, anyOf: ["support.manage", "support.create"], labelFor: { TENANT: "Help & complaints", LANDLORD: "Help & complaints" } },
     ],
   },
   {
@@ -82,31 +105,20 @@ export const NAVIGATION: NavGroup[] = [
     items: [
       { to: "/rent", label: "Rent", icon: Wallet, anyOf: ["rent.view"], labelFor: { TENANT: "Rent & payments", LANDLORD: "Rent income" } },
       { to: "/finance", label: "Finance", icon: IndianRupee, anyOf: ["payments.view", "invoices.manage", "refunds.manage", "commissions.manage", "finance.reports"] },
-    ],
-  },
-  {
-    label: "Operations",
-    items: [
-      { to: "/maintenance", label: "Maintenance (all)", icon: Wrench, anyOf: ["maintenance.view"], roles: STAFF_ROLES },
-      { to: "/moderation", label: "Moderation", icon: ClipboardCheck, anyOf: ["listings.approve", "documents.verify", "fraud.manage"] },
-      { to: "/support", label: "Support", icon: LifeBuoy, anyOf: ["support.manage", "support.create"], labelFor: { TENANT: "Help & complaints", LANDLORD: "Help & complaints" } },
-      { to: "/review-moderation", label: "Review moderation", icon: Star, anyOf: ["reviews.moderate"] },
-      { to: "/reports", label: "Reports", icon: BarChart3, anyOf: ["reports.view"] },
-    ],
-  },
-  {
-    label: "Administration",
-    items: [
-      { to: "/users", label: "Users", icon: Users, anyOf: ["users.view", "payments.view", "rent.view", "wallet.adjust", "support.manage"], labelFor: { FINANCE_ADMIN: "Customers", SUPPORT: "Customers" } },
-      { to: "/admin/kyc", label: "Owner verification", icon: UserCheck, anyOf: ["users.manage"] },
-      { to: "/admin/kyc-settings", label: "Verification settings", icon: UserCheck, anyOf: [], roles: ["SUPER_ADMIN"] },
-      { to: "/roles", label: "Roles & permissions", icon: KeyRound, anyOf: ["roles.manage"] },
-      { to: "/admin/referrals", label: "Referrals", icon: Gift, anyOf: ["referrals.manage"] },
       { to: "/admin/wallets", label: "Wallet adjustments", icon: Wallet, anyOf: ["wallet.adjust"] },
+      { to: "/admin/billing", label: "Billing", icon: BadgePercent, anyOf: ["billing.view", "billing.coupons.manage", "billing.coupons.approve", "billing.invoices.manage", "billing.audit.view"] },
+      { to: "/billing", label: "My plan", icon: BadgePercent, anyOf: [], roles: ["LANDLORD"] },
       { to: "/admin/payment-gateways", label: "Payment gateways", icon: IndianRupee, anyOf: ["settings.manage", "wallet.adjust"] },
-      { to: "/admin/app-config", label: "App configuration", icon: Smartphone, anyOf: ["app_config.manage"] },
-      { to: "/property-types", label: "Property types", icon: Building2, anyOf: ["property_types.manage"] },
+      { to: "/admin/referrals", label: "Referrals", icon: Gift, anyOf: ["referrals.manage"] },
+      { to: "/referrals", label: "Refer & earn", icon: Gift, anyOf: ["leases.view"], roles: ["LANDLORD", "TENANT"] },
+    ],
+  },
+  {
+    label: "Reports & system",
+    items: [
+      { to: "/reports", label: "Reports", icon: BarChart3, anyOf: ["reports.view"] },
       { to: "/audit", label: "Audit logs", icon: Activity, anyOf: ["audit_logs.view"] },
+      { to: "/admin/app-config", label: "App configuration", icon: Smartphone, anyOf: ["app_config.manage"] },
       { to: "/platform", label: "Platform settings", icon: SlidersHorizontal, anyOf: ["settings.manage", "subscriptions.manage"] },
     ],
   },
@@ -114,6 +126,7 @@ export const NAVIGATION: NavGroup[] = [
     label: "Account",
     items: [
       { to: "/profile", label: "Profile", icon: UserRound, anyOf: [] },
+      { to: "/verify", label: "Owner verification", icon: ShieldCheck, anyOf: [], roles: ["LANDLORD"] },
       { to: "/settings", label: "Security", icon: Settings, anyOf: [] },
     ],
   },

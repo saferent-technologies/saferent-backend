@@ -28,6 +28,9 @@ const ERROR_CODES: Record<number, string> = {
   503: "SERVICE_UNAVAILABLE",
 };
 
+/** Reasons returned as the errorCode itself (billing). */
+const PASS_THROUGH = new Set(["PLAN_REQUIRED", "COUPON_INVALID", "QUOTE_INVALID", "PAYMENT_FAILED", "PAYMENT_PENDING", "PAYMENT_NOT_VERIFIED", "REFUND_NOT_ALLOWED", "PAYMENTS_NOT_CONFIGURED"]);
+
 /** Stable machine-readable error code for the v1 envelope (pure — unit tested). */
 export function errorCodeFor(status: number, reason?: string): string {
   if (reason === "INVALID_STATE") return "INVALID_STATE";
@@ -45,6 +48,7 @@ export function errorCodeFor(status: number, reason?: string): string {
   if (reason === "VIDEO_REQUIRED") return "VIDEO_REQUIRED";
   if (reason === "RECENT_LOGIN_REQUIRED") return "REAUTH_REQUIRED";
   if (reason === "LOGIN_METHOD_DISABLED") return "LOGIN_METHOD_DISABLED";
+  if (reason && PASS_THROUGH.has(reason)) return reason;
   return ERROR_CODES[status] ?? (status >= 500 ? "INTERNAL_ERROR" : "BAD_REQUEST");
 }
 

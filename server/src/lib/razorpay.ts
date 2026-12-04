@@ -70,3 +70,16 @@ export function createOrder(creds: RazorpayCreds, p: { amountPaise: number; rece
 export function fetchPayment(creds: RazorpayCreds, paymentId: string) {
   return call<{ id: string; status: string; order_id: string | null; amount: number; currency: string; method: string | null; error_description?: string | null }>(creds, "GET", `/payments/${encodeURIComponent(paymentId)}`);
 }
+
+export function fetchOrderPayments(creds: RazorpayCreds, orderId: string) {
+  return call<{ items: Array<{ id: string; status: string; order_id: string | null; amount: number; currency: string; method: string | null; error_description?: string | null; created_at: number }> }>(creds, "GET", `/orders/${encodeURIComponent(orderId)}/payments`);
+}
+
+/** Refund (full when amountPaise is omitted). The result also arrives by webhook (refund.processed / refund.failed). */
+export function refundPayment(creds: RazorpayCreds, paymentId: string, amountPaise: number, notes: Record<string, string>) {
+  return call<{ id: string; status: string; amount: number }>(creds, "POST", `/payments/${encodeURIComponent(paymentId)}/refund`, { amount: amountPaise, speed: "normal", notes });
+}
+
+export function fetchRefund(creds: RazorpayCreds, paymentId: string, refundId: string) {
+  return call<{ id: string; status: string; amount: number }>(creds, "GET", `/payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`);
+}

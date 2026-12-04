@@ -1,3 +1,5 @@
+import { assertTenancy } from "../services/billing/enforce";
+import { onLeaseClosed, onLeaseCreated } from "../services/billing/hooks";
 import type { Prisma } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
@@ -156,6 +158,7 @@ export async function decideApplication(req: Request, res: Response): Promise<vo
   // Approving links a tenant to a new home: both sides must have reviewed their previous rental.
   await assertNoReviewOwed(application.property.ownerId, "LANDLORD", "take a new tenant", application.property.ownerId === user.id ? "you" : "landlord");
   await assertNoReviewOwed(application.tenantId, "TENANT", "start a new lease", "tenant");
+  await assertTenancy(req, { id: application.propertyId });
 
   const start = input.startDate ?? application.proposedMoveIn;
   const end = new Date(start);
@@ -204,6 +207,7 @@ export async function decideApplication(req: Request, res: Response): Promise<vo
   });
 
   await ensureRentSchedule(lease.created);
+  await onLeaseCreated(lease.created);
   await evaluateForUser(application.tenantId);
   await notify(application.tenantId, "Application approved 🎉", `Your lease for "${title}" starts ${start.toDateString()}.`, "/leases");
   for (const o of lease.others) await notify(o.tenantId, "Application update", `"${title}" has been rented to another applicant.`, "/applications");
@@ -337,6 +341,7 @@ export async function terminateLease(req: Request, res: Response): Promise<void>
     await audit(tx, req, { propertyId: lease.propertyId, entityType: "LEASE", entityId: lease.id, action: "lease.terminate", newValue: { reason } });
     await logActivity(req, "lease.terminate", "lease", lease.id, { reason }, tx);
   });
+  await onLeaseClosed(lease);
   for (const id of [lease.tenantId, lease.landlordId].filter((x) => x !== me(req).id)) {
     await notify(id, "Lease terminated", `The lease for "${lease.property.title ?? lease.property.code}" was terminated: ${reason}`, "/leases");
   }

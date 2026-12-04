@@ -1,3 +1,4 @@
+import { onLeaseClosed } from "./billing/hooks";
 import type { Request } from "express";
 import { notify } from "../lib/notify";
 import { prisma } from "../lib/prisma";
@@ -29,6 +30,7 @@ export async function endExpiredLeases(): Promise<number> {
     });
     if (!closed) continue;
     n++;
+    await onLeaseClosed(l);
     const name = l.property.title ?? l.property.code;
     for (const id of [l.tenantId, l.landlordId]) await notify(id, "Lease ended", `The lease for "${name}" has ended (end date reached).`, `/leases/${l.id}`, undefined, { leaseId: l.id });
   }

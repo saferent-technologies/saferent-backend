@@ -4,6 +4,7 @@ import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { syncPropertyCatalog } from "./properties/sync";
 import { syncRbacCatalog } from "./rbac/service";
+import { syncBillingCatalog } from "./services/billing/seed";
 import { startJobs } from "./jobs";
 
 async function start(): Promise<void> {
@@ -17,6 +18,8 @@ async function start(): Promise<void> {
   await syncRbacCatalog();
   // Property types, field schemas and amenities (served to Android, iOS and the Admin Panel).
   await syncPropertyCatalog();
+  // Landlord billing: default plans (version 1), add-ons and settings (only missing rows).
+  await syncBillingCatalog();
 
   const server = app.listen(env.PORT, () => {
     console.log(`\n🏠 SafeRent API running on http://localhost:${env.PORT}  (email: ${env.EMAIL_PROVIDER})`);

@@ -3,6 +3,7 @@ import type { Reason } from "../config/constants";
 export type ErrorCode =
   | "invalid-argument"
   | "unauthenticated"
+  | "payment-required"
   | "permission-denied"
   | "not-found"
   | "already-exists"
@@ -16,6 +17,7 @@ export type ErrorCode =
 const STATUS: Record<ErrorCode, number> = {
   "invalid-argument": 400,
   unauthenticated: 401,
+  "payment-required": 402,
   "permission-denied": 403,
   "not-found": 404,
   "already-exists": 409,

@@ -36,6 +36,9 @@ import { VerifyPage } from "@/pages/kyc/VerifyPage";
 import { DigiLockerReturnPage } from "@/pages/kyc/DigiLockerReturnPage";
 import { OwnerVerificationPage } from "@/pages/admin/OwnerVerificationPage";
 import { AppConfigPage } from "@/pages/admin/AppConfigPage";
+import { BillingAdminPage } from "@/pages/billing/BillingAdminPage";
+import { LandlordBillingPage } from "@/pages/billing/BillingLandlords";
+import { MyPlanPage } from "@/pages/billing/MyPlanPage";
 import { ApplicationsPage, LeasesPage, RentPage } from "@/pages/rentals/RentalsPages";
 import { SettingsPage } from "@/pages/settings/SettingsPage";
 import { PATHS } from "@/utils/constants";
@@ -68,6 +71,9 @@ const appPages: RouteObject[] = [
   { path: "/wallet", element: <RequireRole anyOf={["LANDLORD", "TENANT"]}><WalletPage /></RequireRole> },
   { path: "/admin/wallets", element: gate(["wallet.adjust"], <AdminWalletsPage />) },
   { path: "/admin/payment-gateways", element: gate(["settings.manage", "wallet.adjust"], <PaymentGatewaysPage />) },
+  { path: "/admin/billing", element: gate(["billing.view", "billing.coupons.manage", "billing.coupons.approve", "billing.invoices.manage", "billing.audit.view"], <BillingAdminPage />) },
+  { path: "/admin/billing/landlords/:userId", element: gate(["billing.view"], <LandlordBillingPage />) },
+  { path: "/billing", element: <RequireRole anyOf={["LANDLORD"]}><MyPlanPage /></RequireRole> },
   { path: "/review-moderation", element: gate(["reviews.moderate"], <ReviewModerationPage />) },
   { path: PATHS.settings, element: <SettingsPage /> },
   { path: "/notifications", element: gate(["notifications.view"], <NotificationsPage />) },

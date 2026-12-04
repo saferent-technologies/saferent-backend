@@ -1,3 +1,4 @@
+import { onLeaseCreated } from "../services/billing/hooks";
 import { appLink } from "../lib/appLinks";
 import type { Prisma, TenantInvitation } from "@prisma/client";
 import type { Request, Response } from "express";
@@ -534,6 +535,7 @@ export async function acceptInvitation(req: Request, res: Response): Promise<voi
   });
 
   await ensureRentSchedule(lease.created);
+  await onLeaseCreated(lease.created);
   // Landlord → tenant referral reward (once per tenant); also re-checks the tenant's own referral.
   await recordInvitationReferral(inv, user.id, lease.created.id).catch((err) => console.error("[referrals] invitation referral failed", err));
   await evaluateForUser(user.id);

@@ -1,3 +1,5 @@
+import { newPropertyBlock } from "../../services/billing/enforce";
+import { onPropertyApproved, onPropertyCreated, onPropertyRemoved } from "../../services/billing/hooks";
 import type { Prisma } from "@prisma/client";
 import { ownershipProblems, presentOwnership } from "../../controllers/ownerDetails.controller";
 import { declarationProblems } from "./compliance.controller";
@@ -154,6 +156,7 @@ export async function createProperty(req: Request, res: Response): Promise<void>
     fail("invalid-argument", REASONS.INVALID_INPUT, "Enter the landlord's registered phone number.");
   }
 
+  await newPropertyBlock(req, ownerId, type.structure as never);
   const created = await prisma.$transaction(async (tx) => {
     const code = await nextCode(tx, ID_PREFIX.PROPERTY);
     const property = await tx.property.create({
@@ -171,6 +174,7 @@ export async function createProperty(req: Request, res: Response): Promise<void>
     await audit(tx, req, { propertyId: property.id, entityType: "PROPERTY", entityId: property.id, action: "property.create", newValue: { code, ownerId, propertyType: type.key, listingType: input.listingType } });
     return refreshAggregates(tx, property.id);
   });
+  await onPropertyCreated(ownerId, created.id, type.key);
   if (ownerId !== user.id) await notify(ownerId, "A property was added for you", `${user.fullName} started "${created.title ?? created.code}". Review it before it is submitted.`, `/properties/${created.id}`);
   res.locals.message = "Property created successfully";
   res.status(201).json({ property: presentProperty(await loadAggregate(prisma, created.id)) });
@@ -448,6 +452,7 @@ export async function archiveProperty(req: Request, res: Response): Promise<void
         await tx.property.delete({ where: { id: property.id } });
       });
       await Promise.all([...images, ...documents].map((f) => storage.remove(f.filePath)));
+      await onPropertyRemoved(property.id);
       res.locals.message = "Draft deleted";
       res.json({ deleted: true, archived: false });
       return;
@@ -462,6 +467,7 @@ export async function archiveProperty(req: Request, res: Response): Promise<void
     });
   }
   await changeActive(req, res, "ARCHIVED", "Archived by user.");
+  await onPropertyRemoved(property.id);
 }
 
 /** POST /api/v1/properties/:propertyId/submit — send for SafeRent verification. */
@@ -584,6 +590,7 @@ export async function reviewProperty(req: Request, res: Response): Promise<void>
     `/properties/${property.id}`,
   );
   if (approve) await evaluateForUser(property.ownerId);
+  if (approve) await onPropertyApproved(property.id);
   res.locals.message = approve ? (goLive ? "Property approved and live" : "Property approved") : "Property rejected";
   res.json({ property: propertySummary(await prisma.property.findUniqueOrThrow({ where: { id: property.id } })) });
 }

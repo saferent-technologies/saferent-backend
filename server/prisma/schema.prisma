@@ -25,6 +25,7 @@ enum Role {
   TENANT
   PROPERTY_AGENT
   SERVICE_PROVIDER
+  SALES
 }
 
 enum AccountStatus {
@@ -1003,6 +1004,8 @@ model LandlordProfile {
   kycReviewedAt DateTime? @map("kyc_reviewed_at")
   /// true = approved by staff without DigiLocker + selfie (manual verification; reason in kycNote).
   kycManual    Boolean  @default(false) @map("kyc_manual")
+  /// GSTIN to print on SafeRent invoices (optional, landlord adds it).
+  billingGstin String? @map("billing_gstin") @db.VarChar(15)
   /// Owner's PAN. Never returned whole except on receipts the owner consented to (see PanShareRequest).
   pan          String?  @db.VarChar(10)
   /// Owner opted in to show the PAN on receipts for ALL their tenants (HRA). Default off.
@@ -1134,6 +1137,8 @@ model Property {
   attributes         Json?
   activeStatus       ActiveStatus       @default(ACTIVE) @map("active_status")
   publicationStatus  PublicationStatus  @default(DRAFT) @map("publication_status")
+  /// Hidden from search by billing (owner has no plan or free listing time). Only while enforcement is ON.
+  billingHidden      Boolean            @default(false) @map("billing_hidden")
   verificationStatus VerificationStatus @default(UNVERIFIED) @map("verification_status")
   moderationNote     String?            @map("moderation_note") @db.VarChar(500)
   /// Hidden working copy of a live listing being edited (change request): id of the live property.
@@ -3140,4 +3145,426 @@ model PropertyOwnership {
   property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
 
   @@map("property_ownerships")
+}
+
+// ───────────────────────────── Billing (landlord plans) ─────────────────────────────
+// All money in integer paise. Prices are always computed on the server (src/lib/billing/pricing.ts).
+// Plan prices are never edited in place: an edit is a new plan version.
+
+/// STARTER / PRO / PG_PRO. family RESIDENTIAL | PG (a landlord can hold one live plan per family).
+model BillingPlan {
+  id          String   @id @default(uuid()) @db.Char(36)
+  code        String   @unique @db.VarChar(30)
+  name        String   @db.VarChar(80)
+  family      String   @db.VarChar(15)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  description String?  @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  versions BillingPlanVersion[]
+
+  @@map("billing_plans")
+}
+
+model BillingPlanVersion {
+  id             String   @id @default(uuid()) @db.Char(36)
+  planId         String   @map("plan_id") @db.Char(36)
+  version        Int
+  /// FLAT (one price for the plan) | PER_SEAT
+  pricingModel   String   @map("pricing_model") @db.VarChar(10)
+  /// FLAT: plan price per price unit. PER_SEAT: price per seat per price unit.
+  pricePaise     BigInt   @map("price_paise")
+  /// The price is per this many months (12 = per year, 1 = per month).
+  priceUnitMonths Int     @map("price_unit_months")
+  /// Minimum charge per price unit (PRO: ₹1,999 a year).
+  minChargePaise BigInt   @default(0) @map("min_charge_paise")
+  /// [{ "aboveSeats": 100, "pricePaise": 2500 }] — seats above the threshold cost this per price unit.
+  tierRules      Json?    @map("tier_rules")
+  /// Units covered (STARTER = 10). NULL = unlimited.
+  unitLimit      Int?     @map("unit_limit")
+  /// { "listing": true, "auto_rent_reminders": true, "tenant_reports_included": 10, … }
+  features       Json
+  /// [{ "months": 12, "discountPercent": 0 }, { "months": 24, "discountPercent": 10 }]
+  periods        Json
+  effectiveFrom  DateTime @map("effective_from")
+  createdById    String?  @map("created_by_id") @db.Char(36)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  plan BillingPlan @relation(fields: [planId], references: [id])
+
+  @@unique([planId, version])
+  @@index([planId, effectiveFrom])
+  @@map("billing_plan_versions")
+}
+
+model BillingAddon {
+  id         String   @id @default(uuid()) @db.Char(36)
+  code       String   @unique @db.VarChar(40)
+  name       String   @db.VarChar(80)
+  pricePaise BigInt   @map("price_paise")
+  isActive   Boolean  @default(true) @map("is_active")
+  meta       Json?
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@map("billing_addons")
+}
+
+model BillingSubscription {
+  id              String    @id @default(uuid()) @db.Char(36)
+  userId          String    @map("user_id") @db.Char(36)
+  /// RESIDENTIAL | PG
+  family          String    @db.VarChar(15)
+  planVersionId   String    @map("plan_version_id") @db.Char(36)
+  /// ACTIVE | GRACE | EXPIRED | CANCELLED
+  status          String    @db.VarChar(12)
+  seats           Int       @default(0)
+  periodMonths    Int       @map("period_months")
+  startsAt        DateTime  @map("starts_at")
+  endsAt          DateTime  @map("ends_at")
+  graceEndsAt     DateTime  @map("grace_ends_at")
+  /// Taxable value paid for the current period (for upgrade proration and refunds).
+  periodPaidPaise BigInt    @default(0) @map("period_paid_paise")
+  autoRenew       Boolean   @default(false) @map("auto_renew")
+  mandateId       String?   @map("mandate_id") @db.VarChar(80)
+  cancelAtPeriodEnd Boolean @default(false) @map("cancel_at_period_end")
+  /// e.g. { "type": "DOWNGRADE", "planCode": "STARTER", "at": "…" }
+  scheduledChange Json?     @map("scheduled_change")
+  /// PAID | COUPON | COMPLIMENTARY
+  source          String    @default("PAID") @db.VarChar(15)
+  /// A paid-only feature was used in this period (refund window rule).
+  paidFeatureUsedAt DateTime? @map("paid_feature_used_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  events BillingSubscriptionEvent[]
+
+  @@unique([userId, family])
+  @@index([status, endsAt])
+  @@index([status, graceEndsAt])
+  @@map("billing_subscriptions")
+}
+
+model BillingSubscriptionEvent {
+  id             String   @id @default(uuid()) @db.Char(36)
+  subscriptionId String   @map("subscription_id") @db.Char(36)
+  /// created | renewed | upgraded | seats_added | extended | grace_started | expired | cancelled | refunded | complimentary_granted | downgraded
+  type           String   @db.VarChar(30)
+  data           Json?
+  /// USER | STAFF | SYSTEM
+  actorType      String   @map("actor_type") @db.VarChar(10)
+  actorId        String?  @map("actor_id") @db.Char(36)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  subscription BillingSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([subscriptionId, createdAt])
+  @@map("billing_subscription_events")
+}
+
+/// The once-per-person free property. identityKey = HMAC of the KYC identity (verified phone until KYC).
+model BillingFreeSlot {
+  id                   String    @id @default(uuid()) @db.Char(36)
+  identityKey          String    @map("identity_key") @db.Char(64)
+  userId               String    @map("user_id") @db.Char(36)
+  propertyId           String?   @map("property_id") @db.Char(36)
+  /// UNIT | PG_BEDS
+  kind                 String?   @db.VarChar(10)
+  /// AVAILABLE | IN_USE | USED_UP | RESET
+  status               String    @db.VarChar(10)
+  /// First approved listing (PG free months and the 90 day listing count from here).
+  startedAt            DateTime? @map("started_at")
+  listingEndsAt        DateTime? @map("listing_ends_at")
+  listingRenewalsUsed  Int       @default(0) @map("listing_renewals_used")
+  firstLeaseId         String?   @map("first_lease_id") @db.Char(36)
+  usedUpAt             DateTime? @map("used_up_at")
+  /// LEASE_ENDED | PG_MONTHS_ENDED | LISTING_ENDED
+  usedUpReason         String?   @map("used_up_reason") @db.VarChar(20)
+  resetById            String?   @map("reset_by_id") @db.Char(36)
+  resetReason          String?   @map("reset_reason") @db.VarChar(300)
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  @@index([identityKey, status])
+  @@index([userId])
+  @@index([propertyId])
+  @@map("billing_free_slots")
+}
+
+model BillingOrder {
+  id             String    @id @default(uuid()) @db.Char(36)
+  userId         String    @map("user_id") @db.Char(36)
+  /// NEW | RENEW | UPGRADE | SEATS | ADDON
+  purpose        String    @db.VarChar(10)
+  /// RESIDENTIAL | PG (plan orders)
+  family         String?   @db.VarChar(15)
+  /// Priced lines and inputs: { planVersionId, planCode, periodMonths, seats, addonCode, quantity, lines: [...] }
+  items          Json
+  subtotalPaise  BigInt    @map("subtotal_paise")
+  discountPaise  BigInt    @default(0) @map("discount_paise")
+  taxablePaise   BigInt    @map("taxable_paise")
+  gstPaise       BigInt    @map("gst_paise")
+  totalPaise     BigInt    @map("total_paise")
+  couponId       String?   @map("coupon_id") @db.Char(36)
+  /// RAZORPAY (later PLAY_BILLING, APP_STORE, MANUAL)
+  gateway        String    @db.VarChar(15)
+  gatewayOrderId String?   @unique @map("gateway_order_id") @db.VarChar(64)
+  /// CREATED | PAID | FAILED | EXPIRED
+  status         String    @db.VarChar(10)
+  expiresAt      DateTime  @map("expires_at")
+  idempotencyKey String?   @map("idempotency_key") @db.VarChar(64)
+  paidAt         DateTime? @map("paid_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  payments BillingPayment[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, expiresAt])
+  @@map("billing_orders")
+}
+
+model BillingPayment {
+  id               String    @id @default(uuid()) @db.Char(36)
+  orderId          String    @map("order_id") @db.Char(36)
+  gatewayPaymentId String?   @unique @map("gateway_payment_id") @db.VarChar(64)
+  /// UPI | CARD | NETBANKING | WALLET | OTHER
+  method           String?   @db.VarChar(15)
+  amountPaise      BigInt    @map("amount_paise")
+  refundedPaise    BigInt    @default(0) @map("refunded_paise")
+  /// CAPTURED | FAILED | REFUNDED | PARTIALLY_REFUNDED
+  status           String    @db.VarChar(20)
+  /// RAZORPAY | PLAY_BILLING | APP_STORE | MANUAL
+  source           String    @db.VarChar(15)
+  capturedAt       DateTime? @map("captured_at")
+  rawStatus        String?   @map("raw_status") @db.VarChar(30)
+  failureReason    String?   @map("failure_reason") @db.VarChar(200)
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  order   BillingOrder    @relation(fields: [orderId], references: [id])
+  refunds BillingRefund[]
+
+  @@index([status, createdAt])
+  @@map("billing_payments")
+}
+
+model BillingRefund {
+  id              String    @id @default(uuid()) @db.Char(36)
+  paymentId       String    @map("payment_id") @db.Char(36)
+  amountPaise     BigInt    @map("amount_paise")
+  reason          String    @db.VarChar(300)
+  gatewayRefundId String?   @unique @map("gateway_refund_id") @db.VarChar(64)
+  /// PENDING | PROCESSED | FAILED
+  status          String    @db.VarChar(10)
+  requestedById   String?   @map("requested_by_id") @db.Char(36)
+  processedAt     DateTime? @map("processed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  payment BillingPayment @relation(fields: [paymentId], references: [id])
+
+  @@index([status, createdAt])
+  @@map("billing_refunds")
+}
+
+/// Sequential invoice numbers per financial year: SR/2026-27/000123.
+model BillingInvoice {
+  id            String    @id @default(uuid()) @db.Char(36)
+  orderId       String    @unique @map("order_id") @db.Char(36)
+  userId        String    @map("user_id") @db.Char(36)
+  number        String    @unique @db.VarChar(40)
+  financialYear String    @map("financial_year") @db.VarChar(7)
+  sequence      Int
+  billedName    String    @map("billed_name") @db.VarChar(150)
+  billedGstin   String?   @map("billed_gstin") @db.VarChar(15)
+  placeOfSupply String?   @map("place_of_supply") @db.VarChar(60)
+  sacCode       String    @map("sac_code") @db.VarChar(10)
+  taxablePaise  BigInt    @map("taxable_paise")
+  cgstPaise     BigInt    @default(0) @map("cgst_paise")
+  sgstPaise     BigInt    @default(0) @map("sgst_paise")
+  igstPaise     BigInt    @default(0) @map("igst_paise")
+  totalPaise    BigInt    @map("total_paise")
+  pdfPath       String?   @map("pdf_path") @db.VarChar(255)
+  issuedAt      DateTime  @map("issued_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@unique([financialYear, sequence])
+  @@index([userId, issuedAt])
+  @@index([issuedAt])
+  @@map("billing_invoices")
+}
+
+model BillingInvoiceCounter {
+  financialYear String @id @map("financial_year") @db.VarChar(7)
+  lastSequence  Int    @default(0) @map("last_sequence")
+
+  @@map("billing_invoice_counters")
+}
+
+model BillingWebhookEvent {
+  id          String    @id @default(uuid()) @db.Char(36)
+  gateway     String    @db.VarChar(15)
+  eventId     String    @map("event_id") @db.VarChar(80)
+  type        String    @db.VarChar(40)
+  signatureOk Boolean   @map("signature_ok")
+  /// RECEIVED | PROCESSED | IGNORED | FAILED
+  status      String    @db.VarChar(10)
+  /// Only the ids we need (order / payment / refund ids, amount, status), never secrets.
+  payload     Json?
+  error       String?   @db.VarChar(300)
+  attempts    Int       @default(1)
+  processedAt DateTime? @map("processed_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@unique([gateway, eventId])
+  @@index([status, createdAt])
+  @@map("billing_webhook_events")
+}
+
+model BillingCoupon {
+  id                    String    @id @default(uuid()) @db.Char(36)
+  /// Stored upper case (codes are case insensitive).
+  code                  String    @unique @db.VarChar(40)
+  title                 String    @db.VarChar(80)
+  description           String?   @db.VarChar(300)
+  /// PERCENT | FLAT | EXTRA_DAYS | FREE_PLAN | FREE_ADDON
+  type                  String    @db.VarChar(12)
+  percentOff            Int?      @map("percent_off")
+  maxDiscountPaise      BigInt?   @map("max_discount_paise")
+  flatOffPaise          BigInt?   @map("flat_off_paise")
+  extraDays             Int?      @map("extra_days")
+  /// FREE_PLAN: plan code + days
+  freePlanCode          String?   @map("free_plan_code") @db.VarChar(30)
+  freePlanDays          Int?      @map("free_plan_days")
+  /// FREE_ADDON: [{ "code": "TENANT_REPORT", "quantity": 3 }]
+  freeAddons            Json?     @map("free_addons")
+  /// ASSIGNED | SEGMENT | PUBLIC | REFERRAL
+  audience              String    @db.VarChar(10)
+  /// SEGMENT rules: { roles, propertyKinds, cities, joinedWithinDays, expiredMoreThanDays, neverPaid }
+  segmentRules          Json?     @map("segment_rules")
+  validFrom             DateTime  @map("valid_from")
+  validTo               DateTime  @map("valid_to")
+  /// DRAFT | PENDING_APPROVAL | ACTIVE | PAUSED | EXPIRED | ARCHIVED
+  status                String    @db.VarChar(20)
+  planCodes             Json?     @map("plan_codes")
+  periodMonths          Json?     @map("period_months")
+  addonCodes            Json?     @map("addon_codes")
+  minAmountPaise        BigInt    @default(0) @map("min_amount_paise")
+  /// FIRST_PERIOD | N_RENEWALS
+  appliesTo             String    @default("FIRST_PERIOD") @map("applies_to") @db.VarChar(12)
+  renewalsCount         Int?      @map("renewals_count")
+  maxRedemptionsTotal   Int?      @map("max_redemptions_total")
+  maxRedemptionsPerUser Int       @default(1) @map("max_redemptions_per_user")
+  firstPurchaseOnly     Boolean   @default(false) @map("first_purchase_only")
+  /// Counts RESERVED + REDEEMED (row locked when reserving).
+  redemptionsCount      Int       @default(0) @map("redemptions_count")
+  createdById           String    @map("created_by_id") @db.Char(36)
+  approvedById          String?   @map("approved_by_id") @db.Char(36)
+  approvedAt            DateTime? @map("approved_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, validTo])
+  @@index([audience, status])
+  @@map("billing_coupons")
+}
+
+model BillingCouponAssignment {
+  couponId  String   @map("coupon_id") @db.Char(36)
+  userId    String   @map("user_id") @db.Char(36)
+  createdAt DateTime @default(now()) @map("created_at")
+  notifiedAt DateTime? @map("notified_at")
+
+  @@id([couponId, userId])
+  @@index([userId])
+  @@map("billing_coupon_assignments")
+}
+
+model BillingCouponRedemption {
+  id            String   @id @default(uuid()) @db.Char(36)
+  couponId      String   @map("coupon_id") @db.Char(36)
+  userId        String   @map("user_id") @db.Char(36)
+  orderId       String?  @unique @map("order_id") @db.Char(36)
+  /// RESERVED | REDEEMED | RELEASED
+  status        String   @db.VarChar(10)
+  discountPaise BigInt   @default(0) @map("discount_paise")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([couponId, status])
+  @@index([userId, couponId])
+  @@map("billing_coupon_redemptions")
+}
+
+/// Wrong coupon code attempts (5 per 10 minutes, then a 30 minute block).
+model BillingCouponAttempt {
+  id        String   @id @default(uuid()) @db.Char(36)
+  userId    String   @map("user_id") @db.Char(36)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@map("billing_coupon_attempts")
+}
+
+model BillingReferralCode {
+  userId    String   @id @map("user_id") @db.Char(36)
+  code      String   @unique @db.VarChar(20)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("billing_referral_codes")
+}
+
+/// A landlord who joined with another landlord's billing referral code; rewarded on their first payment.
+model BillingReferral {
+  refereeId   String    @id @map("referee_id") @db.Char(36)
+  referrerId  String    @map("referrer_id") @db.Char(36)
+  rewardedAt  DateTime? @map("rewarded_at")
+  rewardDays  Int?      @map("reward_days")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([referrerId])
+  @@map("billing_referrals")
+}
+
+/// Add-on credits: included tenant reports per plan year, free boosts per month, coupon gifts.
+model BillingAddonBalance {
+  id        String    @id @default(uuid()) @db.Char(36)
+  userId    String    @map("user_id") @db.Char(36)
+  addonCode String    @map("addon_code") @db.VarChar(40)
+  quantity  Int
+  /// PLAN | COUPON | PURCHASE | STAFF
+  source    String    @db.VarChar(10)
+  sourceRef String?   @map("source_ref") @db.Char(36)
+  expiresAt DateTime? @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId, addonCode])
+  @@map("billing_addon_balances")
+}
+
+model BillingSetting {
+  key         String   @id @db.VarChar(60)
+  value       Json
+  updatedById String?  @map("updated_by_id") @db.Char(36)
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("billing_settings")
+}
+
+model BillingAuditLog {
+  id          String   @id @default(uuid()) @db.Char(36)
+  staffUserId String   @map("staff_user_id") @db.Char(36)
+  action      String   @db.VarChar(60)
+  entity      String   @db.VarChar(30)
+  entityId    String?  @map("entity_id") @db.VarChar(64)
+  before      Json?
+  after       Json?
+  reason      String?  @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([entity, entityId])
+  @@index([staffUserId, createdAt])
+  @@index([createdAt])
+  @@map("billing_audit_log")
 }

@@ -31,6 +31,9 @@ import * as appCfg from "../controllers/appConfig.controller";
 import * as consents from "../controllers/consents.controller";
 import * as demographicsCtl from "../controllers/demographics.controller";
 import * as payments from "../controllers/payments.controller";
+import * as billing from "../controllers/billing.controller";
+import * as billingAdmin from "../controllers/billingAdmin.controller";
+import { byLeaseParam, requireAccountFeature, requireFeature, requireTenancy, requireUnits } from "../services/billing/enforce";
 import * as documents from "../controllers/documents.controller";
 import * as roles from "../controllers/roles.controller";
 import * as userOverview from "../controllers/userOverview.controller";
@@ -181,16 +184,16 @@ api.get("/properties/:propertyId", p("properties.view"), pc.getProperty);
 api.patch("/properties/:propertyId", p("properties.manage"), write, pc.updateProperty);
 api.delete("/properties/:propertyId", p("properties.manage"), write, pc.archiveProperty);
 api.get("/properties/:propertyId/completeness", p("properties.view"), pc.getCompleteness);
-api.post("/properties/:propertyId/submit", p("properties.manage"), write, pc.submitProperty);
+api.post("/properties/:propertyId/submit", p("properties.manage"), requireFeature("listing"), write, pc.submitProperty);
 /* Change requests for approved / live listings (edits wait for SafeRent before going live). */
-api.post("/properties/:propertyId/revision/submit", p("properties.manage"), write, revisions.submitRevision);
+api.post("/properties/:propertyId/revision/submit", p("properties.manage"), requireFeature("listing"), write, revisions.submitRevision);
 api.delete("/properties/:propertyId/revision", p("properties.manage"), write, revisions.discardRevision);
 api.get("/admin/property-revisions", p("listings.approve"), revisions.listRevisions);
 api.get("/admin/property-revisions/:revisionId", p("listings.approve"), revisions.getRevision);
 api.post("/admin/property-revisions/:revisionId/review", p("listings.approve"), write, revisions.reviewRevision);
 api.get("/properties/:propertyId/possible-duplicates", p("listings.approve"), pc.possibleDuplicates);
 api.post("/properties/:propertyId/review", p("listings.approve"), write, pc.reviewProperty);
-api.post("/properties/:propertyId/publish", p(), requireAnyPermission("properties.manage", "listings.approve"), write, pc.publishProperty);
+api.post("/properties/:propertyId/publish", p(), requireAnyPermission("properties.manage", "listings.approve"), requireFeature("listing"), write, pc.publishProperty);
 api.post("/properties/:propertyId/unpublish", p(), requireAnyPermission("properties.manage", "listings.approve"), write, pc.unpublishProperty);
 api.post("/properties/:propertyId/status", p(), requireAnyPermission("properties.manage", "listings.approve"), write, pc.changeStatus);
 api.post("/properties/:propertyId/transfer-ownership", p("properties.manage", "users.manage"), write, pc.transferOwnership);
@@ -198,8 +201,8 @@ api.get("/properties/:propertyId/status-history", p("properties.view"), pc.statu
 api.get("/properties/:propertyId/audit", p("properties.view"), pc.auditHistory);
 
 /* units (flats, villas, houses, duplexes, commercial spaces, plots) */
-api.post("/properties/:propertyId/units", p("properties.manage"), write, units.createUnit);
-api.post("/properties/:propertyId/units/bulk", p("properties.manage"), write, units.createUnitsBulk);
+api.post("/properties/:propertyId/units", p("properties.manage"), requireUnits(() => 1), write, units.createUnit);
+api.post("/properties/:propertyId/units/bulk", p("properties.manage"), requireUnits((req) => (Array.isArray(req.body?.units) ? req.body.units.length : 0)), write, units.createUnitsBulk);
 api.get("/properties/:propertyId/units", p("properties.view"), units.listUnits);
 api.get("/properties/:propertyId/units/:unitId", p("properties.view"), units.getUnit);
 api.patch("/properties/:propertyId/units/:unitId", p("properties.manage"), write, units.updateUnit);
@@ -214,9 +217,9 @@ api.put("/properties/:propertyId/units/:unitId/pricing", p("properties.manage"),
 api.post("/properties/:propertyId/rooms", p("properties.manage"), write, rooms.createRoom);
 api.get("/properties/:propertyId/rooms", p("properties.view"), rooms.listRooms);
 api.patch("/properties/:propertyId/rooms/:roomId", p("properties.manage"), write, rooms.updateRoom);
-api.post("/properties/:propertyId/rooms/:roomId/beds", p("properties.manage"), write, rooms.createBed);
+api.post("/properties/:propertyId/rooms/:roomId/beds", p("properties.manage"), requireUnits(() => 1), write, rooms.createBed);
 api.patch("/properties/:propertyId/rooms/:roomId/beds/:bedId", p("properties.manage"), write, rooms.updateBed);
-api.post("/properties/:propertyId/rooms/:roomId/beds/:bedId/assign", p("properties.manage"), write, rooms.assignBed);
+api.post("/properties/:propertyId/rooms/:roomId/beds/:bedId/assign", p("properties.manage"), requireTenancy(), write, rooms.assignBed);
 api.post("/properties/:propertyId/rooms/:roomId/beds/:bedId/release", p("properties.manage"), write, rooms.releaseBed);
 
 /* utilities, policies, amenities, pricing */
@@ -238,38 +241,38 @@ api.delete("/properties/:propertyId/videos/:videoId", p("properties.manage"), wr
 api.get("/files/property-videos/:videoId", p(), videos.getVideoFile);
 /* Smart features: inspection comparison, QR codes, smart rent reminders */
 api.get("/leases/:leaseId/inspection-comparison", p(), smart.inspectionComparison);
-api.get("/properties/:propertyId/qr", p("properties.view"), smart.qrLinks);
-api.get("/properties/:propertyId/qr.svg", p("properties.view"), smart.qrImage);
+api.get("/properties/:propertyId/qr", p("properties.view"), requireFeature("qr_codes"), smart.qrLinks);
+api.get("/properties/:propertyId/qr.svg", p("properties.view"), requireFeature("qr_codes"), smart.qrImage);
 api.get("/qr/resolve", p(), smart.resolveQr);
 api.get("/rent/reminder-settings", p(), smart.getReminderSettings);
-api.put("/rent/reminder-settings", p(), write, smart.putReminderSettings);
+api.put("/rent/reminder-settings", p(), requireAccountFeature("auto_rent_reminders"), write, smart.putReminderSettings);
 /* Society / association */
 api.get("/properties/:propertyId/society", p("properties.view"), society.getSociety);
-api.put("/properties/:propertyId/society", p("properties.manage"), write, society.putSociety);
-api.post("/properties/:propertyId/parking-slots", p("properties.manage"), write, society.createSlot);
-api.patch("/properties/:propertyId/parking-slots/:slotId", p("properties.manage"), write, society.updateSlot);
+api.put("/properties/:propertyId/society", p("properties.manage"), requireFeature("society"), write, society.putSociety);
+api.post("/properties/:propertyId/parking-slots", p("properties.manage"), requireFeature("society"), write, society.createSlot);
+api.patch("/properties/:propertyId/parking-slots/:slotId", p("properties.manage"), requireFeature("society"), write, society.updateSlot);
 api.delete("/properties/:propertyId/parking-slots/:slotId", p("properties.manage"), write, society.deleteSlot);
 api.get("/leases/:leaseId/society", p(), society.leaseSociety);
-api.put("/leases/:leaseId/society-approval", p(), write, society.putSocietyApproval);
+api.put("/leases/:leaseId/society-approval", p(), requireFeature("society", byLeaseParam()), write, society.putSocietyApproval);
 /* India compliance */
 api.get("/properties/:propertyId/compliance", p("properties.view"), compliance.getCompliance);
-api.put("/properties/:propertyId/compliance", p("properties.manage"), write, compliance.putCompliance);
+api.put("/properties/:propertyId/compliance", p("properties.manage"), requireFeature("compliance"), write, compliance.putCompliance);
 api.post("/properties/:propertyId/ownership-declaration", p("properties.manage"), write, compliance.declareOwnership);
 api.get("/leases/:leaseId/compliance", p(), compliance.getLeaseCompliance);
-api.put("/leases/:leaseId/compliance", p(), write, compliance.putLeaseCompliance);
+api.put("/leases/:leaseId/compliance", p(), requireFeature("compliance", byLeaseParam()), write, compliance.putLeaseCompliance);
 /* safety & emergency */
 api.get("/properties/:propertyId/safety", p("properties.view"), safety.getSafety);
-api.put("/properties/:propertyId/safety", p("properties.manage"), write, safety.putSafety);
+api.put("/properties/:propertyId/safety", p("properties.manage"), requireFeature("safety"), write, safety.putSafety);
 api.get("/leases/:leaseId/emergency", p(), safety.leaseEmergency);
 /* furniture & appliance register */
 api.get("/properties/:propertyId/inventory", p(), inventory.listInventory);
-api.post("/properties/:propertyId/inventory", p("properties.manage"), write, inventory.createItem);
-api.patch("/properties/:propertyId/inventory/:itemId", p("properties.manage"), write, inventory.updateItem);
+api.post("/properties/:propertyId/inventory", p("properties.manage"), requireFeature("furniture_register"), write, inventory.createItem);
+api.patch("/properties/:propertyId/inventory/:itemId", p("properties.manage"), requireFeature("furniture_register"), write, inventory.updateItem);
 api.delete("/properties/:propertyId/inventory/:itemId", p("properties.manage"), write, inventory.deleteItem);
-api.post("/properties/:propertyId/inventory/:itemId/photos", p("properties.manage"), write, uploadImages("inventory-photos", MAX_PHOTOS_PER_ITEM), inventory.uploadItemPhotos);
+api.post("/properties/:propertyId/inventory/:itemId/photos", p("properties.manage"), requireFeature("furniture_register"), write, uploadImages("inventory-photos", MAX_PHOTOS_PER_ITEM), inventory.uploadItemPhotos);
 api.delete("/properties/:propertyId/inventory/:itemId/photos/:photoId", p("properties.manage"), write, inventory.deleteItemPhoto);
-api.post("/properties/:propertyId/inventory/:itemId/repairs", p("properties.manage"), write, inventory.addRepair);
-api.patch("/properties/:propertyId/inventory/:itemId/repairs/:repairId", p("properties.manage"), write, inventory.updateRepair);
+api.post("/properties/:propertyId/inventory/:itemId/repairs", p("properties.manage"), requireFeature("furniture_register"), write, inventory.addRepair);
+api.patch("/properties/:propertyId/inventory/:itemId/repairs/:repairId", p("properties.manage"), requireFeature("furniture_register"), write, inventory.updateRepair);
 api.delete("/properties/:propertyId/inventory/:itemId/repairs/:repairId", p("properties.manage"), write, inventory.deleteRepair);
 api.get("/files/inventory-photos/:photoId", p(), inventory.getItemPhoto);
 api.get("/files/property-videos/:videoId/thumbnail", p(), videos.getVideoThumbnail);
@@ -298,9 +301,9 @@ api.get("/files/documents/:docId", p(), documents.getDocumentFile);
 api.get("/files/maintenance-photos/:photoId", p("maintenance.view"), ops.getJobPhoto);
 
 /* inspections & assignments */
-api.post("/properties/:propertyId/inspections", p(), requireAnyPermission("inspections.manage", "properties.manage"), write, inspections.createInspection);
+api.post("/properties/:propertyId/inspections", p(), requireAnyPermission("inspections.manage", "properties.manage"), requireFeature("inspections"), write, inspections.createInspection);
 api.get("/properties/:propertyId/inspections", p("properties.view"), inspections.listInspections);
-api.patch("/properties/:propertyId/inspections/:inspectionId", p(), requireAnyPermission("inspections.manage", "properties.manage"), write, inspections.updateInspection);
+api.patch("/properties/:propertyId/inspections/:inspectionId", p(), requireAnyPermission("inspections.manage", "properties.manage"), requireFeature("inspections"), write, inspections.updateInspection);
 api.post("/properties/:propertyId/inspections/:inspectionId/acknowledge", p(), write, inspections.acknowledgeInspection);
 api.post("/properties/:propertyId/assignments", p("assignments.manage"), write, assignments.addAssignment);
 api.delete("/properties/:propertyId/assignments/:assignmentId", p("assignments.manage"), write, assignments.removeAssignment);
@@ -316,7 +319,7 @@ api.get("/applications", p("applications.view"), rentals.listApplications);
 api.post("/applications/:id/decision", p("applications.manage"), rentals.decideApplication);
 api.post("/applications/:id/withdraw", p("applications.create"), rentals.withdrawApplication);
 /* Tenant invitation links: landlord creates → tenant opens /invite/:token, signs in, accepts. */
-api.post("/properties/:propertyId/invitations", p("leases.manage"), invitations.createInvitation);
+api.post("/properties/:propertyId/invitations", p("leases.manage"), requireTenancy(), invitations.createInvitation);
 api.get("/invitations", p("leases.manage"), invitations.listInvitations);
 api.get("/invitations/mine", p(), invitations.myInvitations);
 api.post("/invitations/:id/revoke", p("leases.manage"), invitations.revokeInvitation);
@@ -331,6 +334,58 @@ api.get("/referrals/me", p(), referrals.myReferrals);
 api.post("/referrals/codes/:kind/rotate", p(), referrals.rotateMyCode);
 /* Payment gateway webhooks: no login — verified by the gateway's signature over the raw body. */
 api.post("/webhooks/razorpay", payments.razorpayWebhook);
+api.post("/billing/quote", p(), billing.quote);
+api.post("/billing/checkout", p(), billing.checkout);
+api.post("/billing/checkout/:id/verify", p(), billing.verify);
+api.get("/billing/orders/:id", p(), billing.orderStatus);
+api.get("/billing/me", p(), billing.getMe);
+api.get("/billing/plans", p(), billing.getPlans);
+api.get("/billing/history", p(), billing.getHistory);
+api.get("/billing/invoices/:id/pdf", p(), billing.invoicePdf);
+api.post("/billing/redeem", p(), billing.redeem);
+api.get("/billing/referral", p(), billing.getReferral);
+api.post("/billing/referral/apply", p(), billing.postReferral);
+api.post("/billing/subscriptions/:family/cancel", p(), billing.cancelPlan);
+api.post("/billing/subscriptions/:family/resume", p(), billing.resumePlan);
+api.put("/billing/subscriptions/:family/auto-renew", p(), billing.putAutoRenew);
+api.put("/billing/subscriptions/:family/scheduled-change", p(), billing.putScheduledChange);
+api.post("/billing/free-listing/renew", p(), billing.renewFree);
+api.put("/billing/gstin", p(), billing.putGstin);
+
+/* Billing (portal). */
+const B = "/admin/billing";
+api.get(`${B}/dashboard`, p("billing.view"), billingAdmin.dashboard);
+api.get(`${B}/plans`, p("billing.view"), billingAdmin.plans);
+api.post(`${B}/plans`, p("billing.plans.manage"), billingAdmin.createPlan);
+api.put(`${B}/plans/:code`, p("billing.plans.manage"), billingAdmin.savePlan);
+api.put(`${B}/addons/:code`, p("billing.plans.manage"), billingAdmin.saveAddon);
+api.get(`${B}/coupons`, p(), requireAnyPermission("billing.coupons.manage", "billing.coupons.approve"), billingAdmin.coupons);
+api.get(`${B}/coupons/:id`, p(), requireAnyPermission("billing.coupons.manage", "billing.coupons.approve"), billingAdmin.coupon);
+api.post(`${B}/coupons`, p("billing.coupons.manage"), billingAdmin.createCoupon);
+api.put(`${B}/coupons/:id`, p("billing.coupons.manage"), billingAdmin.updateCoupon);
+api.post(`${B}/coupons/:id/approve`, p("billing.coupons.approve"), billingAdmin.approveCoupon);
+api.post(`${B}/coupons/:id/status`, p("billing.coupons.manage"), billingAdmin.couponStatus);
+api.post(`${B}/coupons/:id/assign`, p("billing.coupons.manage"), billingAdmin.assignCoupon);
+api.get(`${B}/subscriptions`, p("billing.view"), billingAdmin.subscriptions);
+api.get(`${B}/landlords`, p("billing.view"), billingAdmin.landlords);
+api.get(`${B}/customers/:userId`, p("billing.view"), billingAdmin.customer);
+api.post(`${B}/customers/:userId/extend`, p(), requireAnyPermission("billing.subscriptions.extend", "billing.subscriptions.manage"), billingAdmin.extend);
+api.post(`${B}/customers/:userId/trial`, p(), requireAnyPermission("billing.trials.grant", "billing.subscriptions.manage"), billingAdmin.trial);
+api.post(`${B}/customers/:userId/cancel`, p("billing.subscriptions.manage"), billingAdmin.cancel);
+api.post(`${B}/customers/:userId/free-slot/reset`, p("billing.free_slots.reset"), billingAdmin.resetFreeSlot);
+api.get(`${B}/payments`, p("billing.view"), billingAdmin.payments);
+api.get(`${B}/payments/:id/refund`, p("billing.refunds.manage"), billingAdmin.refundInfo);
+api.post(`${B}/payments/:id/refund`, p("billing.refunds.manage"), billingAdmin.refund);
+api.get(`${B}/invoices`, p("billing.invoices.manage"), billingAdmin.invoices);
+api.get(`${B}/invoices/gst.csv`, p("billing.invoices.manage"), billingAdmin.gstCsv);
+api.get(`${B}/invoices/:id/pdf`, p("billing.invoices.manage"), billingAdmin.invoicePdf);
+api.get(`${B}/webhooks`, p(), requireAnyPermission("billing.audit.view", "billing.settings.manage"), billingAdmin.webhooks);
+api.post(`${B}/reconcile`, p("billing.settings.manage"), billingAdmin.runReconcile);
+api.get(`${B}/settings`, p("billing.view"), billingAdmin.settings);
+api.put(`${B}/settings`, p("billing.settings.manage"), billingAdmin.saveSettings);
+api.put(`${B}/settings/razorpay`, p("billing.settings.manage"), billingAdmin.saveRazorpay);
+api.delete(`${B}/settings/razorpay`, p("billing.settings.manage"), billingAdmin.clearRazorpay);
+api.get(`${B}/audit`, p("billing.audit.view"), billingAdmin.audit);
 /* Add money to wallet (only gateways an admin switched ON and that are configured). */
 api.get("/wallet/gateways", p(), payments.availableGateways);
 api.post("/wallet/topups", p(), payments.createTopup);
@@ -498,7 +553,7 @@ api.get("/me/documents/:id/pages/:pageId", p(), idVault.ownPage);
 api.get("/leases/:leaseId/documents", p(), idVault.leaseDocuments);
 api.get("/leases/:leaseId/documents/:docId/pages/:pageId", p(), idVault.leaseDocumentPage);
 /* Landlord announcements → tenants (owner + recipients only). */
-api.post("/announcements", p(), uploadAnnouncementImage, announcements.createAnnouncement);
+api.post("/announcements", p(), requireAccountFeature("announcements"), uploadAnnouncementImage, announcements.createAnnouncement);
 api.get("/announcements", p(), announcements.listAnnouncements);
 api.get("/announcements/:id", p(), announcements.getAnnouncement);
 api.get("/announcements/:id/recipients", p(), announcements.announcementRecipients);

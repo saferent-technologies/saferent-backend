@@ -15,7 +15,7 @@ import { browseProperties } from "./browse.controller";
  * identity or contact details. Applying, enquiring and reporting still need a signed-in account.
  */
 
-const PUBLIC = { publicationStatus: "PUBLISHED", activeStatus: "ACTIVE" } as const;
+const PUBLIC = { publicationStatus: "PUBLISHED", activeStatus: "ACTIVE", billingHidden: false } as const;
 
 export const publicImageUrl = (id: string) => `/api/v1/public/images/${id}`;
 

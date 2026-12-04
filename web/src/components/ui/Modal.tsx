@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 
 /** Accessible dialog built on the native <dialog> element (focus trap + Esc handled by the browser). */
 /** `dismissible={false}`: no close button and Esc does nothing — for steps the user must finish. */
-export function Modal({ open, onClose, title, description, children, dismissible = true }: { open: boolean; onClose: () => void; title: string; description?: string; children: ReactNode; dismissible?: boolean }) {
+export function Modal({ open, onClose, title, description, children, dismissible = true, size = "md" }: { open: boolean; onClose: () => void; title: string; description?: string; children: ReactNode; dismissible?: boolean; size?: "md" | "lg" }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -22,7 +22,7 @@ export function Modal({ open, onClose, title, description, children, dismissible
         e.preventDefault();
         if (dismissible) onClose();
       }}
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-card border border-line bg-surface p-0 text-ink shadow-card backdrop:bg-ink/40 backdrop:backdrop-blur-[2px]"
+      className={`m-auto max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto ${size === "lg" ? "max-w-2xl" : "max-w-md"} rounded-card border border-line bg-surface p-0 text-ink shadow-card backdrop:bg-ink/40 backdrop:backdrop-blur-[2px]`}
     >
       {open && (
         <div className="p-5 sm:p-6">
