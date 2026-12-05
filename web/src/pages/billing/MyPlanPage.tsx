@@ -12,7 +12,8 @@ import { formatDate, labelize } from "@/utils/format";
 import { download, PLAN_STATUS_TONE, rupees } from "./shared";
 
 interface Me {
-  families: Array<{ family: string; plan: { code: string; name: string } | null; status: string; occupied: number; unitLimit: number | null; unitsUsed: number; endsAt: string | null; daysLeft: number | null; cancelAtPeriodEnd: boolean }>;
+  plans: Array<{ family: string; groupLabel: string; propertyTypes: Array<{ key: string; label: string }> | null; plan: { code: string; name: string }; status: string; occupied: number; unitLimit: number | null; unitsUsed: number; endsAt: string | null; daysLeft: number | null; cancelAtPeriodEnd: boolean }>;
+  uncovered: Array<{ typeKey: string; label: string; count: number }>;
   free: { status: string; listingEndsAt: string | null; firstTenancyUsed: boolean };
   banner: { type: string; message: string } | null;
 }
@@ -29,18 +30,18 @@ export function MyPlanPage() {
     <>
       <PageHeader title="My plan" description="Your SafeRent plan, payments and invoices." />
       {d.banner && <Alert kind={d.banner.type === "EXPIRING" ? "warning" : "error"} className="mb-4">{d.banner.message}</Alert>}
+      {d.uncovered.length > 0 && <Alert kind="warning" className="mb-4">No plan covers: {d.uncovered.map((u) => `${u.label} (${u.count})`).join(", ")}. Choose a plan for them, or SafeRent Complete, in the app.</Alert>}
       <Alert kind="info" className="mb-4"><span className="inline-flex items-center gap-1"><Smartphone className="size-4" />Buy, renew or upgrade a plan in the SafeRent app.</span></Alert>
       <div className="mb-6 grid gap-4 md:grid-cols-3">
-        {d.families.map((f) => (
+        {d.plans.length === 0 && <section className="card p-5 text-sm text-muted">You don't have a plan yet.</section>}
+        {d.plans.map((f) => (
           <section key={f.family} className="card p-5">
-            <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">{f.family === "PG" ? "PG / hostel" : "Homes and flats"}</h2><Badge tone={PLAN_STATUS_TONE[f.status]}>{f.status === "NONE" ? "No plan" : labelize(f.status)}</Badge></div>
-            {f.plan ? (
-              <div className="space-y-1 text-sm">
-                <p className="text-lg font-bold">{f.plan.name}</p>
-                <p className="text-muted">{f.cancelAtPeriodEnd ? "Ends" : "Renews by"} {formatDate(f.endsAt)}{f.daysLeft != null ? ` (${f.daysLeft} days left)` : ""}</p>
-                <p className="text-muted">{`${f.unitsUsed}${f.unitLimit ? ` of ${f.unitLimit}` : ""} ${f.family === "PG" ? "beds" : "units"}`}</p>
-              </div>
-            ) : <p className="text-sm text-muted">No plan for this kind of property.</p>}
+            <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">{f.plan.name}</h2><Badge tone={PLAN_STATUS_TONE[f.status]}>{labelize(f.status)}</Badge></div>
+            <div className="space-y-1 text-sm">
+              <p className="text-muted">Covers: {f.propertyTypes ? f.propertyTypes.map((t) => t.label).join(", ") : f.groupLabel}</p>
+              <p className="text-muted">{f.cancelAtPeriodEnd ? "Ends" : "Renew by"} {formatDate(f.endsAt)}{f.daysLeft != null ? ` (${f.daysLeft} days left)` : ""}</p>
+              <p className="text-muted">{`${f.unitsUsed}${f.unitLimit ? ` of ${f.unitLimit}` : ""} ${f.family === "PG" ? "beds" : "units"}`}</p>
+            </div>
           </section>
         ))}
         <section className="card p-5">

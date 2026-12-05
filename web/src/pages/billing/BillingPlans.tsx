@@ -19,14 +19,15 @@ interface Version {
   id: string;
   version: number;
   unitLimit: number | null;
+  propertyTypes: string[] | null;
   features: Record<string, boolean | number>;
   periods: Period[];
   effectiveFrom: string;
   subscribers: number;
 }
-interface Plan { code: string; name: string; family: "RESIDENTIAL" | "PG"; description: string | null; isActive: boolean; sortOrder: number; subscribers: number; current: Version | null; upcoming: Version | null; versions: Version[] }
+interface Plan { code: string; name: string; family: string; description: string | null; isActive: boolean; sortOrder: number; subscribers: number; current: Version | null; upcoming: Version | null; versions: Version[] }
 interface Addon { code: string; name: string; pricePaise: number; isActive: boolean }
-interface PlansData { plans: Plan[]; addons: Addon[]; featureKeys: { boolean: string[]; number: string[] } }
+interface PlansData { plans: Plan[]; addons: Addon[]; featureKeys: { boolean: string[]; number: string[] }; groups: Array<{ key: string; label: string }>; propertyTypes: Array<{ key: string; label: string; group: string }> }
 
 export const periodLabel = (m: number) => (m === 1 ? "Monthly" : m === 12 ? "Yearly" : m % 12 === 0 ? `${m / 12} years` : `${m} months`);
 const per = (m: number) => (m === 1 ? "month" : m === 12 ? "year" : periodLabel(m).toLowerCase());
@@ -40,7 +41,8 @@ export function PlansTab() {
   if (error) return <Alert kind="error">{error}</Alert>;
   if (loading || !data) return <div className="card flex justify-center p-10"><Spinner className="text-brand" /></div>;
   const manage = can("billing.plans.manage");
-  const families: Array<["RESIDENTIAL" | "PG", string]> = [["RESIDENTIAL", "Landlord plans (homes and flats)"], ["PG", "PG / hostel plans"]];
+  const typeLabel = (k: string) => data.propertyTypes.find((t) => t.key === k)?.label ?? k;
+  const families = data.groups.map((g) => [g.key, g.key === "ALL" ? "Complete plans (every property type)" : `${g.label} plans`] as const);
   return (
     <div className="space-y-5">
       {msg && <Alert kind="success">{msg}</Alert>}
@@ -48,7 +50,7 @@ export function PlansTab() {
         <Alert kind="info" className="flex-1">You set each plan's price for every period (for example monthly and yearly). Changing a price or feature saves a new version: landlords already on the plan keep their price until they renew.</Alert>
         {manage && <Button leftIcon={<Plus className="size-4" />} onClick={() => setEdit("new")}>New plan</Button>}
       </div>
-      {families.map(([fam, title]) => (
+      {families.filter(([fam]) => data.plans.some((p) => p.family === fam)).map(([fam, title]) => (
         <section key={fam}>
           <h2 className="mb-3 font-semibold">{title}</h2>
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -69,7 +71,8 @@ export function PlansTab() {
                       <div className="mt-3 flex flex-wrap gap-2">
                         {v.periods.map((x) => <span key={x.months} className="rounded-control bg-subtle px-3 py-1.5 text-sm"><b>{rupees(x.pricePaise)}</b> / {per(x.months)}</span>)}
                       </div>
-                      <p className="mt-2 text-xs text-muted">{v.unitLimit ? `Up to ${v.unitLimit} ${fam === "PG" ? "beds" : "units"}` : `Unlimited ${fam === "PG" ? "beds" : "units"}`}</p>
+                      <p className="mt-2 text-xs text-muted">Covers: {v.propertyTypes ? v.propertyTypes.map(typeLabel).join(", ") : fam === "ALL" ? "every property type" : `all ${(data.groups.find((g) => g.key === fam)?.label ?? fam).toLowerCase()}`}</p>
+                      <p className="text-xs text-muted">{v.unitLimit ? `Up to ${v.unitLimit} ${fam === "PG" ? "beds" : "units"}` : `Unlimited ${fam === "PG" ? "beds" : "units"}`}</p>
                       <ul className="mt-3 flex-1 space-y-1 text-sm">
                         {Object.entries(v.features).map(([k, val]) => (
                           <li key={k} className={val ? "" : "text-muted line-through"}>{FEATURE_LABELS[k] ?? k}{typeof val === "number" ? `: ${val}` : ""}</li>
@@ -96,7 +99,7 @@ export function PlansTab() {
           ))}
         </ul>
       </section>
-      {edit && <PlanForm plan={edit === "new" ? null : edit} keys={data.featureKeys} onClose={() => setEdit(null)} onDone={async (m) => { setEdit(null); setMsg(m); await reload(); }} />}
+      {edit && <PlanForm plan={edit === "new" ? null : edit} keys={data.featureKeys} groups={data.groups} types={data.propertyTypes} onClose={() => setEdit(null)} onDone={async (m) => { setEdit(null); setMsg(m); await reload(); }} />}
       {addon && <AddonForm addon={addon} onClose={() => setAddon(null)} onDone={async (m) => { setAddon(null); setMsg(m); await reload(); }} />}
     </div>
   );
@@ -104,7 +107,7 @@ export function PlansTab() {
 
 const PERIOD_CHOICES = [1, 3, 6, 12, 24];
 
-function PlanForm({ plan, keys, onClose, onDone }: { plan: Plan | null; keys: PlansData["featureKeys"]; onClose: () => void; onDone: (m: string) => Promise<void> }) {
+function PlanForm({ plan, keys, groups, types, onClose, onDone }: { plan: Plan | null; keys: PlansData["featureKeys"]; groups: PlansData["groups"]; types: PlansData["propertyTypes"]; onClose: () => void; onDone: (m: string) => Promise<void> }) {
   const v = plan ? (plan.upcoming ?? plan.current) : null;
   const [f, setF] = useState({
     code: plan?.code ?? "",
@@ -114,6 +117,8 @@ function PlanForm({ plan, keys, onClose, onDone }: { plan: Plan | null; keys: Pl
     isActive: plan?.isActive ?? true,
     sortOrder: String(plan?.sortOrder ?? 1),
     unitLimit: v?.unitLimit == null ? "" : String(v.unitLimit),
+    allTypes: !v?.propertyTypes,
+    types: v?.propertyTypes ?? [],
     features: { ...(v?.features ?? { listing: true, lease_rent_tracking: true }) } as Record<string, boolean | number>,
     effectiveFrom: "",
     reason: "",
@@ -136,6 +141,7 @@ function PlanForm({ plan, keys, onClose, onDone }: { plan: Plan | null; keys: Pl
         isActive: f.isActive,
         sortOrder: Number(f.sortOrder),
         unitLimit: f.unitLimit ? Number(f.unitLimit) : null,
+        propertyTypes: f.allTypes ? null : f.types,
         features: f.features,
         periods,
         reason: f.reason,
@@ -153,12 +159,24 @@ function PlanForm({ plan, keys, onClose, onDone }: { plan: Plan | null; keys: Pl
       <div className="space-y-4">
         {s.error && <Alert kind="error">{s.error}</Alert>}
         <div className="grid gap-3 sm:grid-cols-2">
-          {!plan && <Select label="For" value={f.family} onChange={set("family")} options={[{ value: "RESIDENTIAL", label: "Landlords (homes and flats)" }, { value: "PG", label: "PG / hostel" }]} />}
+          {!plan && <Select label="Plan group" value={f.family} onChange={(e) => setF((x) => ({ ...x, family: e.target.value, allTypes: true, types: [] }))} options={groups.map((g) => ({ value: g.key, label: g.key === "ALL" ? "Complete (every property type)" : g.label }))} hint="A landlord can have one plan per group." />}
           {!plan && <Input label="Code" value={f.code} onChange={(e) => setF((x) => ({ ...x, code: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "") }))} maxLength={30} hint="For example PG_PLUS. Can't be changed later." />}
           <Input label="Name (landlords see it)" value={f.name} onChange={set("name")} maxLength={80} />
           <Input label="Level" type="number" min={0} max={100} value={f.sortOrder} onChange={set("sortOrder")} hint="Bigger plan = higher number. Moving up is an upgrade." />
         </div>
         <Textarea label="Description" rows={2} value={f.description} onChange={set("description")} maxLength={500} />
+        <fieldset className="rounded-control border border-line p-3">
+          <legend className="px-1 text-sm font-medium">Property types this plan covers</legend>
+          <Checkbox label={f.family === "ALL" ? "Every property type (recommended for Complete)" : "Every type in this group"} checked={f.allTypes} onChange={(e) => setF((x) => ({ ...x, allTypes: e.target.checked }))} />
+          {!f.allTypes && (
+            <div className="grid gap-x-4 sm:grid-cols-2">
+              {types.filter((t) => f.family === "ALL" || t.group === f.family).map((t) => (
+                <Checkbox key={t.key} label={t.label} checked={f.types.includes(t.key)} onChange={(e) => setF((x) => ({ ...x, types: e.target.checked ? [...x.types, t.key] : x.types.filter((k) => k !== t.key) }))} />
+              ))}
+            </div>
+          )}
+          <p className="mt-1 text-xs text-muted">Properties of other types are not covered by this plan.</p>
+        </fieldset>
         <fieldset className="rounded-control border border-line p-3">
           <legend className="px-1 text-sm font-medium">Prices (₹, before GST). Leave empty to not sell that period.</legend>
           <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -187,7 +205,7 @@ function PlanForm({ plan, keys, onClose, onDone }: { plan: Plan | null; keys: Pl
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button loading={s.busy} disabled={f.reason.trim().length < 5 || f.name.trim().length < 2 || periods.length === 0 || (!plan && f.code.length < 2)} onClick={() => void save()}>{plan ? "Save" : "Create plan"}</Button>
+          <Button loading={s.busy} disabled={f.reason.trim().length < 5 || f.name.trim().length < 2 || periods.length === 0 || (!plan && f.code.length < 2) || (!f.allTypes && f.types.length === 0)} onClick={() => void save()}>{plan ? "Save" : "Create plan"}</Button>
         </div>
       </div>
     </Modal>

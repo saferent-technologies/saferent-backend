@@ -20,7 +20,7 @@ import { usePortal } from "@/routes/portal";
 import { request } from "@/services/api";
 import type { Paged } from "@/types/auth";
 import { formatDate, formatTimestamp, labelize } from "@/utils/format";
-import { download, PLAN_STATUS_TONE, rupees, useSubmit } from "./shared";
+import { download, GROUP_LABELS, PLAN_STATUS_TONE, rupees, useSubmit } from "./shared";
 
 interface SubRow {
   id: string;
@@ -51,7 +51,7 @@ export function LandlordsTab() {
         placeholder="Search landlords with a plan by name, phone or email"
         filters={[
           { name: "status", label: "Status", options: ["ACTIVE", "GRACE", "EXPIRED", "CANCELLED"].map((v) => ({ value: v, label: labelize(v) })) },
-          { name: "family", label: "Kind", options: [{ value: "RESIDENTIAL", label: "Residential" }, { value: "PG", label: "PG" }] },
+          { name: "family", label: "Group", options: [{ value: "RESIDENTIAL", label: "Homes and flats" }, { value: "PG", label: "PG and hostels" }, { value: "COMMERCIAL", label: "Commercial" }, { value: "LAND", label: "Land and plots" }, { value: "ALL", label: "Complete" }] },
         ]}
         values={list.filters}
         onFilter={list.setFilter}
@@ -94,7 +94,7 @@ function FindLandlord({ onOpen }: { onOpen: (id: string) => void }) {
                 <li key={u.id}>
                   <button type="button" onClick={() => onOpen(u.id)} className="flex w-full items-center justify-between gap-3 px-1 py-2 text-left text-sm hover:bg-subtle">
                     <span><span className="font-medium">{u.fullName}</span> <span className="text-muted">{u.phoneNumber}{u.city ? `, ${u.city}` : ""}</span></span>
-                    <span className="flex gap-1">{u.plans.length ? u.plans.map((p) => <Badge key={p.family} tone={PLAN_STATUS_TONE[p.status]}>{p.family === "PG" ? "PG" : "Res"} {labelize(p.status)}</Badge>) : <Badge>No plan</Badge>}</span>
+                    <span className="flex gap-1">{u.plans.length ? u.plans.map((p) => <Badge key={p.family} tone={PLAN_STATUS_TONE[p.status]}>{GROUP_LABELS[p.family] ?? p.family} {labelize(p.status)}</Badge>) : <Badge>No plan</Badge>}</span>
                   </button>
                 </li>
               ))}
@@ -107,8 +107,11 @@ function FindLandlord({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 interface FamilyState {
-  family: "RESIDENTIAL" | "PG";
-  plan: { code: string; name: string } | null;
+  family: string;
+  groupLabel: string;
+  plan: { code: string; name: string };
+  propertyTypes: Array<{ key: string; label: string }> | null;
+  live: boolean;
   status: string;
   occupied: number;
   unitLimit: number | null;
@@ -124,7 +127,7 @@ interface FamilyState {
 }
 interface CustomerDetail {
   user: { id: string; fullName: string; phoneNumber: string | null; email: string | null; createdAt: string; city: string | null };
-  billing: { enforcement: boolean; families: FamilyState[]; free: { status: string; kind: string | null; listingEndsAt: string | null; listingRenewalsLeft: number; firstTenancyUsed: boolean; usedUpReason: string | null }; balances: Array<{ addonCode: string; quantity: number }>; billingGstin: string | null };
+  billing: { enforcement: boolean; plans: FamilyState[]; uncovered: Array<{ typeKey: string; label: string; count: number }>; free: { status: string; kind: string | null; listingEndsAt: string | null; listingRenewalsLeft: number; firstTenancyUsed: boolean; usedUpReason: string | null }; balances: Array<{ addonCode: string; quantity: number }>; billingGstin: string | null };
   events: Array<{ id: string; type: string; data: Record<string, unknown> | null; actorType: string; createdAt: string }>;
   orders: Array<{ id: string; purpose: string; status: string; title: string; totalPaise: number; createdAt: string; paidAt: string | null; payments: Array<{ id: string; method: string | null; status: string; amountPaise: number; refundedPaise: number }>; invoice: { id: string; number: string } | null }>;
   freeSlots: Array<{ id: string; status: string; kind: string | null; createdAt: string; usedUpReason: string | null; resetReason: string | null }>;
@@ -136,7 +139,7 @@ export function LandlordBillingPage() {
   const { path } = usePortal();
   const navigate = useNavigate();
   const { data, loading, error, reload } = useQuery(() => request<CustomerDetail>(`/admin/billing/customers/${userId}`), [userId]);
-  const [modal, setModal] = useState<null | { kind: "extend" | "trial" | "cancel"; family?: "RESIDENTIAL" | "PG" }>(null);
+  const [modal, setModal] = useState<null | { kind: "extend" | "trial" | "cancel"; family?: string }>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const { confirm, dialog } = useConfirm();
   const done = async (m: string) => { setModal(null); setMsg(m); await reload(); };
@@ -151,11 +154,13 @@ export function LandlordBillingPage() {
       <Button variant="ghost" size="sm" leftIcon={<ArrowLeft className="size-4" />} onClick={() => navigate(path("/admin/billing?tab=landlords"))}>Billing</Button>
       <PageHeader title={data.user.fullName} description={`${data.user.phoneNumber ?? ""}${data.user.email ? ` · ${data.user.email}` : ""} · Joined ${formatDate(data.user.createdAt)}`} actions={canTrial && <Button onClick={() => setModal({ kind: "trial" })}>Grant trial</Button>} />
       {msg && <Alert kind="success" className="mb-4">{msg}</Alert>}
+      {data.billing.uncovered.length > 0 && <Alert kind="warning" className="mb-4">Not covered by any plan: {data.billing.uncovered.map((u) => `${u.label} (${u.count})`).join(", ")}.</Alert>}
       <div className="grid gap-4 lg:grid-cols-3">
-        {data.billing.families.map((f) => (
+        {data.billing.plans.length === 0 && <section className="card p-5 text-sm text-muted">No plan yet.</section>}
+        {data.billing.plans.map((f) => (
           <section key={f.family} className="card p-5">
             <div className="mb-2 flex items-center justify-between">
-              <h2 className="font-semibold">{f.family === "PG" ? "PG / hostel" : "Residential"}</h2>
+              <h2 className="font-semibold">{f.groupLabel}</h2>
               <Badge tone={PLAN_STATUS_TONE[f.status]}>{labelize(f.status)}</Badge>
             </div>
             {f.plan ? (
@@ -163,11 +168,12 @@ export function LandlordBillingPage() {
                 <Item k="Plan" v={`${f.plan.name}${f.source && f.source !== "PAID" ? ` (${labelize(f.source)})` : ""}`} />
                 <Item k="Period" v={`${formatDate(f.startsAt)} to ${formatDate(f.endsAt)}`} />
                 {f.status === "GRACE" && <Item k="Grace until" v={formatDate(f.graceEndsAt)} />}
+                <Item k="Covers" v={f.propertyTypes ? f.propertyTypes.map((t) => t.label).join(", ") : f.family === "ALL" ? "Every property type" : `All ${f.groupLabel.toLowerCase()}`} />
                 <Item k={f.family === "PG" ? "Beds" : "Units"} v={`${f.unitsUsed}${f.unitLimit ? ` of ${f.unitLimit}` : ""} (${f.occupied} rented)`} />
                 {f.cancelAtPeriodEnd && <Item k="Renewal" v="Cancelled at end date" />}
                 {f.scheduledChange && <Item k="Next plan" v={f.scheduledChange.planCode} />}
               </dl>
-            ) : <p className="text-sm text-muted">No plan. Units used: {f.unitsUsed}.</p>}
+            ) : null}
             <div className="mt-3 flex flex-wrap gap-2">
               {f.plan && f.status !== "CANCELLED" && canExtend && <Button size="sm" variant="secondary" onClick={() => setModal({ kind: "extend", family: f.family })}>Extend</Button>}
               {f.plan && (f.status === "ACTIVE" || f.status === "GRACE") && can("billing.subscriptions.manage") && <Button size="sm" variant="ghost" onClick={() => setModal({ kind: "cancel", family: f.family })}>Cancel</Button>}
@@ -260,7 +266,7 @@ function TrialModal({ userId, onClose, onDone }: { userId: string; onClose: () =
     <Modal open onClose={onClose} title="Grant a plan" description="Trials have a day limit for sales. Complimentary plans need the manage subscriptions permission.">
       <div className="space-y-4">
         {s.error && <Alert kind="error">{s.error}</Alert>}
-        <Select label="Plan" value={planCode} onChange={(e) => setPlan(e.target.value)} options={(plans.data?.plans ?? []).filter((p) => p.isActive).map((p) => ({ value: p.code, label: `${p.name} (${p.family === "PG" ? "PG" : "Residential"})` }))} />
+        <Select label="Plan" value={planCode} onChange={(e) => setPlan(e.target.value)} options={(plans.data?.plans ?? []).filter((p) => p.isActive).map((p) => ({ value: p.code, label: `${p.name} (${GROUP_LABELS[p.family] ?? p.family})` }))} />
         <Input label="Days" type="number" min={1} value={days} onChange={(e) => setDays(e.target.value)} />
         {can("billing.subscriptions.manage") && <Checkbox label="Complimentary (not a trial, no day limit)" checked={complimentary} onChange={(e) => setComp(e.target.checked)} />}
         <Textarea label="Reason (saved in the audit log)" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />

@@ -46,6 +46,9 @@ export function useSubmit() {
   return { busy, error, setError, submit };
 }
 
+export const GROUP_LABELS: Record<string, string> = { RESIDENTIAL: "Homes and flats", PG: "PG and hostels", COMMERCIAL: "Commercial", LAND: "Land and plots", ALL: "Complete (all types)" };
+export const unitWord = (family: string) => (family === "PG" ? "beds" : "units");
+
 export const FEATURE_LABELS: Record<string, string> = {
   listing: "List properties",
   lease_rent_tracking: "Leases and rent tracking",

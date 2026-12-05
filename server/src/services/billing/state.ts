@@ -1,11 +1,11 @@
 import type { BillingFreeSlot, BillingPlan, BillingPlanVersion, BillingSubscription } from "@prisma/client";
 import { env } from "../../config/env";
 import type { FeatureMap, Family, PeriodOption } from "../../lib/billing/catalog";
-import { entitlementsOf, type SubscriptionState } from "../../lib/billing/entitlements";
+import { coversType, entitlementsOf, unitsOf, type PlanOffer, type PropertyForBilling, type SubscriptionState } from "../../lib/billing/entitlements";
 import { identityKeyFor, type SlotState } from "../../lib/billing/freeSlot";
 import type { VersionPricing } from "../../lib/billing/pricing";
 import { prisma } from "../../lib/prisma";
-import { billingUsage } from "./usage";
+import { billingProperties } from "./usage";
 
 /* Loading billing state from MySQL (subscriptions, plan versions, the free slot) for the pure engine. */
 
@@ -20,6 +20,23 @@ export function versionPeriods(v: Pick<BillingPlanVersion, "periods" | "pricePai
   return raw
     .map((p) => ({ months: p.months, pricePaise: typeof p.pricePaise === "number" ? p.pricePaise : Math.round(((num(v.pricePaise) * p.months) / Math.max(1, v.priceUnitMonths)) * (1 - (p.discountPercent ?? 0) / 100)) }))
     .sort((a, b) => a.months - b.months);
+}
+
+/** Property types a version covers (null = every type of its group). */
+export function versionTypes(v: Pick<BillingPlanVersion, "propertyTypes">): string[] | null {
+  const t = v.propertyTypes as unknown;
+  return Array.isArray(t) && t.length ? (t as string[]) : null;
+}
+
+/** Active plans (current versions) for suggestions. */
+export async function planOffers(at = new Date()): Promise<PlanOffer[]> {
+  const plans = await prisma.billingPlan.findMany({ where: { isActive: true } });
+  const out: PlanOffer[] = [];
+  for (const p of plans) {
+    const v = await activeVersion(p.id, at);
+    if (v) out.push({ code: p.code, family: p.family as Family, sortOrder: p.sortOrder, propertyTypes: versionTypes(v), features: v.features as FeatureMap, unitLimit: v.unitLimit });
+  }
+  return out;
 }
 
 export function versionPricing(v: BillingPlanVersion): VersionPricing {
@@ -48,6 +65,7 @@ export async function subscriptionsOf(userId: string): Promise<SubscriptionRow[]
 export function subState(s: SubscriptionRow): SubscriptionState {
   return {
     family: s.family as Family,
+    propertyTypes: versionTypes(s.version),
     planCode: s.version.plan.code,
     status: s.status as SubscriptionState["status"],
     unitLimit: s.version.unitLimit,
@@ -96,7 +114,21 @@ export async function billingStateOf(userId: string) {
   const [subs, free] = await Promise.all([subscriptionsOf(userId), freeSlotOf(userId)]);
   // The free slot belongs to this account only when it was used here (another account of the same person doesn't share properties).
   const slot = free.row && free.row.userId === userId ? slotState(free.row) : null;
-  const { properties, usage } = await billingUsage(userId, slot?.status === "IN_USE" ? slot.propertyId : null);
-  const entitlements = entitlementsOf(subs.map(subState), slot, usage);
-  return { subs, free, slot, properties, usage, entitlements };
+  const [properties, offers] = await Promise.all([billingProperties(userId), planOffers()]);
+  const entitlements = entitlementsOf(subs.map(subState), slot, properties, offers);
+  const freePropertyId = slot?.status === "IN_USE" ? slot.propertyId : null;
+  return { subs, free, slot, properties, freePropertyId, entitlements };
+}
+
+/** Units of the owner's properties (not the free one) that a plan with these types would cover. */
+export function unitsCoveredBy(properties: PropertyForBilling[], freePropertyId: string | null, plan: { family: Family; propertyTypes: string[] | null }) {
+  let units = 0;
+  let occupied = 0;
+  for (const p of properties) {
+    if (p.archived || p.id === freePropertyId || !coversType(plan, p)) continue;
+    const u = unitsOf(p);
+    units += u.units;
+    occupied += u.occupied;
+  }
+  return { units, occupied };
 }

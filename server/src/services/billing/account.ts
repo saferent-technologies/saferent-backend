@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
-import { FEATURE_LABELS, BOOLEAN_FEATURES, NUMBER_FEATURES, type FeatureMap, type Family } from "../../lib/billing/catalog";
+import { FEATURE_LABELS, BOOLEAN_FEATURES, GROUP_LABELS, NUMBER_FEATURES, type FeatureMap, type Family } from "../../lib/billing/catalog";
+import { propertyTypeDef } from "../../properties/catalog";
 import { generateCode, normalizeCode } from "../../lib/billing/coupons";
 import { daysBetween, extendEnd, graceEnd, istDate, periodEnd } from "../../lib/billing/dates";
 import { listingLive } from "../../lib/billing/freeSlot";
@@ -8,7 +9,7 @@ import { CouponFailure, resolveCoupon } from "./couponService";
 import { refreshListingVisibility } from "./hooks";
 import { billingSettings } from "./settings";
 import { planPrice } from "../../lib/billing/pricing";
-import { activeVersion, billingStateOf, num, planWithVersion, versionPeriods, type VersionRow } from "./state";
+import { activeVersion, billingStateOf, num, planWithVersion, unitsCoveredBy, versionPeriods, versionTypes, type VersionRow } from "./state";
 
 /*
  * What the app shows on the Billing screen, and the landlord's own billing actions (no payment):
@@ -38,11 +39,16 @@ export function presentVersion(v: VersionRow) {
     version: v.version,
     sortOrder: v.plan.sortOrder,
     unitLimit: v.unitLimit,
+    groupLabel: GROUP_LABELS[v.plan.family as Family] ?? v.plan.family,
     unitLabel: v.plan.family === "PG" ? "beds" : "units",
+    /** null = every type of the group (Complete: every type). */
+    propertyTypes: typesWithLabels(versionTypes(v)),
     periods: versionPeriods(v).map((p) => ({ ...p, savePercent: planPrice({ periods: versionPeriods(v) }, p.months).savePercent })),
     features: featureList(v.features as FeatureMap),
   };
 }
+
+export const typesWithLabels = (t: string[] | null) => (t ? t.map((key) => ({ key, label: propertyTypeDef(key)?.label ?? key })) : null);
 
 /** GET /billing/plans */
 export async function plansCatalog() {
@@ -65,28 +71,36 @@ export async function billingMe(userId: string, now = new Date()) {
   const today = istDate(now);
   const balances = await prisma.billingAddonBalance.groupBy({ by: ["addonCode"], where: { userId, quantity: { gt: 0 }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, _sum: { quantity: true } });
   const lp = await prisma.landlordProfile.findUnique({ where: { userId }, select: { billingGstin: true } });
-  const families = (["RESIDENTIAL", "PG"] as Family[]).map((family) => {
-    const sub = state.subs.find((x) => x.family === family);
-    const f = state.entitlements.families[family];
+  const plans = state.subs.map((sub) => {
+    const u = state.entitlements.plans.find((p) => p.planCode === sub.version.plan.code && p.family === sub.family);
     return {
-      family,
-      plan: sub ? { code: sub.version.plan.code, name: sub.version.plan.name } : null,
-      status: sub?.status ?? "NONE",
-      live: f.live,
-      occupied: f.occupied,
-      unitLimit: f.unitLimit,
-      unitsUsed: f.unitsUsed,
-      periodMonths: sub?.periodMonths ?? null,
-      startsAt: sub?.startsAt ?? null,
-      endsAt: sub?.endsAt ?? null,
-      graceEndsAt: sub?.graceEndsAt ?? null,
-      daysLeft: sub && sub.status === "ACTIVE" ? Math.max(0, daysBetween(today, istDate(sub.endsAt))) : null,
-      autoRenew: sub?.autoRenew ?? false,
-      cancelAtPeriodEnd: sub?.cancelAtPeriodEnd ?? false,
-      scheduledChange: sub?.scheduledChange ?? null,
-      source: sub?.source ?? null,
+      family: sub.family,
+      groupLabel: GROUP_LABELS[sub.family as Family] ?? sub.family,
+      plan: { code: sub.version.plan.code, name: sub.version.plan.name },
+      propertyTypes: typesWithLabels(versionTypes(sub.version)),
+      status: sub.status,
+      live: !!u?.live,
+      unitLimit: sub.version.unitLimit,
+      unitsUsed: u?.unitsUsed ?? 0,
+      occupied: u?.occupied ?? 0,
+      periodMonths: sub.periodMonths,
+      startsAt: sub.startsAt,
+      endsAt: sub.endsAt,
+      graceEndsAt: sub.graceEndsAt,
+      daysLeft: sub.status === "ACTIVE" ? Math.max(0, daysBetween(today, istDate(sub.endsAt))) : null,
+      autoRenew: sub.autoRenew,
+      cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
+      scheduledChange: sub.scheduledChange ?? null,
+      source: sub.source,
     };
   });
+  // Properties no live plan covers (grouped by type) so the app can offer the right plan.
+  const uncoveredMap = new Map<string, { typeKey: string; label: string; group: string; count: number }>();
+  for (const u of state.entitlements.uncovered) {
+    const row = uncoveredMap.get(u.typeKey) ?? { typeKey: u.typeKey, label: propertyTypeDef(u.typeKey)?.label ?? u.typeKey, group: u.group, count: 0 };
+    row.count++;
+    uncoveredMap.set(u.typeKey, row);
+  }
   const slot = state.slot;
   const freeRow = state.free.row;
   const free = {
@@ -102,9 +116,9 @@ export async function billingMe(userId: string, now = new Date()) {
     usedUpReason: freeRow?.usedUpReason ?? null,
   };
   // One banner the app can show at the top (most urgent first).
-  const grace = families.find((f) => f.status === "GRACE");
-  const expiring = families.find((f) => f.status === "ACTIVE" && f.daysLeft != null && f.daysLeft <= 7 && !f.cancelAtPeriodEnd);
-  const expired = families.find((f) => f.status === "EXPIRED");
+  const grace = plans.find((f) => f.status === "GRACE");
+  const expiring = plans.find((f) => f.status === "ACTIVE" && f.daysLeft != null && f.daysLeft <= 7 && !f.cancelAtPeriodEnd);
+  const expired = plans.find((f) => f.status === "EXPIRED" && !plans.some((x) => x.live && (x.family === f.family || x.family === "ALL")));
   const banner = grace
     ? { type: "GRACE", family: grace.family, message: "Your plan has ended. Renew now to keep your paid features." }
     : expiring
@@ -114,7 +128,8 @@ export async function billingMe(userId: string, now = new Date()) {
         : null;
   return {
     enforcement: s.enforce,
-    families,
+    plans,
+    uncovered: [...uncoveredMap.values()],
     free,
     features: state.entitlements.features,
     allowances: state.entitlements.allowances,
@@ -263,7 +278,8 @@ export async function scheduleDowngrade(userId: string, family: Family, planCode
     const pv = await planWithVersion(planCode);
     if (!pv || !pv.plan.isActive || pv.plan.family !== family) throw new AccountError("NOT_ALLOWED", "Choose a plan of the same kind.");
     const state = await billingStateOf(userId);
-    if (pv.version.unitLimit != null && state.usage[family].units > pv.version.unitLimit) throw new AccountError("NOT_ALLOWED", `This plan covers up to ${pv.version.unitLimit} units and you have ${state.usage[family].units}.`);
+    const covered = unitsCoveredBy(state.properties, state.freePropertyId, { family, propertyTypes: versionTypes(pv.version) });
+    if (pv.version.unitLimit != null && covered.units > pv.version.unitLimit) throw new AccountError("NOT_ALLOWED", `This plan covers up to ${pv.version.unitLimit} and you have ${covered.units}.`);
   }
   const value = planCode ? { type: "DOWNGRADE", planCode, at: sub.endsAt.toISOString() } : Prisma.DbNull;
   const updated = await prisma.billingSubscription.update({ where: { id: sub.id }, data: { scheduledChange: value } });

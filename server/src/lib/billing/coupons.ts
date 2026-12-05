@@ -115,7 +115,7 @@ export function needsApproval(c: Pick<CouponRules, "type" | "percentOff" | "maxD
 
 export interface SegmentRules {
   roles?: string[];
-  propertyKinds?: Array<"PG" | "RESIDENTIAL">;
+  propertyKinds?: string[];
   cities?: string[];
   joinedWithinDays?: number;
   expiredMoreThanDays?: number;
@@ -123,7 +123,7 @@ export interface SegmentRules {
 }
 export interface SegmentFacts {
   roles: string[];
-  propertyKinds: Array<"PG" | "RESIDENTIAL">;
+  propertyKinds: string[];
   cities: string[];
   joinedDaysAgo: number;
   /** Days since the last plan expired (null = no expired plan). */

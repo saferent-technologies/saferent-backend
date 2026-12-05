@@ -1,5 +1,6 @@
 import type { BillingCoupon, Prisma } from "@prisma/client";
 import { blockedUntil, checkCoupon, COUPON_MESSAGES, matchesSegment, normalizeCode, type CouponError, type CouponRules, type Purchase, type SegmentRules } from "../../lib/billing/coupons";
+import { groupOfType } from "../../lib/billing/catalog";
 import { prisma } from "../../lib/prisma";
 import { propertyTypeDef } from "../../properties/catalog";
 import { num } from "./state";
@@ -57,7 +58,8 @@ export async function segmentFacts(userId: string, now: Date) {
   const lastExpired = subs.map((s) => s.graceEndsAt.getTime()).sort((a, b) => b - a)[0];
   return {
     roles: [user?.role ?? "", ...roles.map((r) => r.role)],
-    propertyKinds: [...new Set(props.map((p) => (propertyTypeDef(p.propertyTypeKey)?.structure === "ROOMS_BEDS" ? "PG" : "RESIDENTIAL") as "PG" | "RESIDENTIAL"))],
+    // Property groups the landlord has (RESIDENTIAL, PG, COMMERCIAL, LAND).
+    propertyKinds: [...new Set(props.map((p) => { const d = propertyTypeDef(p.propertyTypeKey); return groupOfType(d?.category, d?.structure); }))],
     cities: [...new Set([user?.city, ...props.map((p) => p.city)].filter((c): c is string => !!c))],
     joinedDaysAgo: user ? Math.floor((now.getTime() - user.createdAt.getTime()) / 86_400_000) : 0,
     expiredDaysAgo: lastExpired ? Math.floor((now.getTime() - lastExpired) / 86_400_000) : null,

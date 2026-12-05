@@ -5,6 +5,7 @@ import { prisma } from "./lib/prisma";
 import { syncPropertyCatalog } from "./properties/sync";
 import { syncRbacCatalog } from "./rbac/service";
 import { syncBillingCatalog } from "./services/billing/seed";
+import { backfillFreeSlots } from "./services/billing/backfill";
 import { startJobs } from "./jobs";
 
 async function start(): Promise<void> {
@@ -20,6 +21,8 @@ async function start(): Promise<void> {
   await syncPropertyCatalog();
   // Landlord billing: default plans (version 1), add-ons and settings (only missing rows).
   await syncBillingCatalog();
+  // One time: free slots for landlords who had properties before billing (background, idempotent).
+  void backfillFreeSlots().catch(() => console.error("[billing] free slot backfill failed"));
 
   const server = app.listen(env.PORT, () => {
     console.log(`\n🏠 SafeRent API running on http://localhost:${env.PORT}  (email: ${env.EMAIL_PROVIDER})`);

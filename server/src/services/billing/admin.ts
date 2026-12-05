@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { encryptText } from "../../controllers/identityDocs.controller";
-import { BOOLEAN_FEATURES, DEFAULT_BILLING_SETTINGS, FAMILIES, NUMBER_FEATURES, type BillingSettings, type Family, type FeatureMap } from "../../lib/billing/catalog";
+import { BOOLEAN_FEATURES, DEFAULT_BILLING_SETTINGS, FAMILIES, GROUP_LABELS, groupOfType, NUMBER_FEATURES, type BillingSettings, type Family, type FeatureMap } from "../../lib/billing/catalog";
 import { COUPON_AUDIENCES, COUPON_TYPES, CODE_PATTERN, needsApproval, normalizeCode } from "../../lib/billing/coupons";
 import { addDays, addMonths, extendEnd, graceEnd, istDate, startOfIstDay } from "../../lib/billing/dates";
 import { isTestKey } from "../../lib/razorpay";
@@ -12,7 +12,8 @@ import { razorpayCreds } from "./gateway";
 import { refreshListingVisibility, syncListingVisibility } from "./hooks";
 import { billingSettings, saveBillingSettings } from "./settings";
 import { versionData } from "./seed";
-import { activeVersion, num, planWithVersion, versionPeriods } from "./state";
+import { PROPERTY_TYPES } from "../../properties/catalog";
+import { activeVersion, num, planWithVersion, versionPeriods, versionTypes } from "./state";
 
 /*
  * Staff billing (portal). Every write goes to billing_audit_log with the staff id, before / after and
@@ -105,12 +106,14 @@ export async function listPlans() {
     plans: plans.map((p) => {
       const current = p.versions.find((v) => v.effectiveFrom <= now) ?? null;
       const upcoming = p.versions.find((v) => v.effectiveFrom > now) ?? null;
-      const shape = (v: (typeof p.versions)[number]) => ({ id: v.id, version: v.version, unitLimit: v.unitLimit, features: v.features, periods: versionPeriods(v), effectiveFrom: v.effectiveFrom, createdAt: v.createdAt, subscribers: counts.find((c) => c.planVersionId === v.id)?._count._all ?? 0 });
+      const shape = (v: (typeof p.versions)[number]) => ({ id: v.id, version: v.version, unitLimit: v.unitLimit, propertyTypes: versionTypes(v), features: v.features, periods: versionPeriods(v), effectiveFrom: v.effectiveFrom, createdAt: v.createdAt, subscribers: counts.find((c) => c.planVersionId === v.id)?._count._all ?? 0 });
       const subscribers = p.versions.reduce((n, v) => n + (counts.find((c) => c.planVersionId === v.id)?._count._all ?? 0), 0);
       return { code: p.code, name: p.name, family: p.family, description: p.description, isActive: p.isActive, sortOrder: p.sortOrder, subscribers, current: current ? shape(current) : null, upcoming: upcoming ? shape(upcoming) : null, versions: p.versions.map(shape) };
     }),
     addons: addons.map((a) => ({ code: a.code, name: a.name, pricePaise: num(a.pricePaise), isActive: a.isActive, meta: a.meta })),
     featureKeys: { boolean: BOOLEAN_FEATURES, number: NUMBER_FEATURES },
+    groups: FAMILIES.map((g) => ({ key: g, label: GROUP_LABELS[g] })),
+    propertyTypes: PROPERTY_TYPES.map((t) => ({ key: t.key, label: t.label, group: groupOfType(t.category, t.structure) })),
   };
 }
 
@@ -121,6 +124,8 @@ const planFields = {
   /** Bigger plans get a higher number (moving up is an upgrade). */
   sortOrder: z.number().int().min(0).max(100),
   unitLimit: z.number().int().min(1).max(100_000).nullable(),
+  /** Types this plan covers; null / empty = every type of its group. */
+  propertyTypes: z.array(z.string().trim().min(2).max(40)).max(40).nullable(),
   features: z.record(z.string(), z.union([z.boolean(), z.number().int().min(0).max(1000)])),
   periods: z.array(z.object({ months: z.number().int().min(1).max(36), pricePaise: z.number().int().min(100).max(100_000_000) }).strict()).min(1).max(6),
   reason: z.string().trim().min(5).max(500),
@@ -142,6 +147,19 @@ export const planCreateSchema = z
   })
   .strict();
 
+function cleanTypes(family: Family, types: string[] | null): string[] | null {
+  if (!types?.length) return null;
+  const known = new Map(PROPERTY_TYPES.map((t) => [t.key, groupOfType(t.category, t.structure)]));
+  const list = [...new Set(types)];
+  for (const k of list) {
+    if (!known.has(k)) throw new AdminError("INVALID", `Unknown property type ${k}.`);
+    if (family !== "ALL" && known.get(k) !== family) throw new AdminError("INVALID", `${k} isn't a ${GROUP_LABELS[family].toLowerCase()} type.`);
+  }
+  // Every type of the group chosen = all of them (stays correct when new types are added).
+  const all = PROPERTY_TYPES.filter((t) => family === "ALL" || groupOfType(t.category, t.structure) === family).map((t) => t.key);
+  return all.every((k) => list.includes(k)) ? null : list.sort();
+}
+
 function cleanPlan(input: { features: Record<string, boolean | number>; periods: Array<{ months: number; pricePaise: number }> }) {
   const features: Record<string, boolean | number> = {};
   for (const k of BOOLEAN_FEATURES) features[k] = input.features[k] === true;
@@ -156,10 +174,11 @@ function cleanPlan(input: { features: Record<string, boolean | number>; periods:
 export async function createPlan(staffId: string, input: z.infer<typeof planCreateSchema>) {
   if (await prisma.billingPlan.findUnique({ where: { code: input.code } })) throw new AdminError("CONFLICT", "A plan with this code already exists.");
   const { features, periods } = cleanPlan(input);
+  const types = cleanTypes(input.family, input.propertyTypes);
   return prisma.$transaction(async (tx) => {
     const plan = await tx.billingPlan.create({ data: { code: input.code, name: input.name, family: input.family, description: input.description, isActive: input.isActive, sortOrder: input.sortOrder } });
-    await tx.billingPlanVersion.create({ data: versionData(plan.id, 1, input.unitLimit, features, periods, new Date(), staffId) });
-    await billingAudit(tx, staffId, "plan.create", "plan", input.code, null, { family: input.family, name: input.name, unitLimit: input.unitLimit, features, periods, isActive: input.isActive }, input.reason);
+    await tx.billingPlanVersion.create({ data: versionData(plan.id, 1, input.unitLimit, features, periods, new Date(), staffId, types) });
+    await billingAudit(tx, staffId, "plan.create", "plan", input.code, null, { family: input.family, name: input.name, unitLimit: input.unitLimit, propertyTypes: types, features, periods, isActive: input.isActive }, input.reason);
     return { code: input.code, version: 1 };
   });
 }
@@ -169,16 +188,17 @@ export async function savePlan(staffId: string, code: string, input: z.infer<typ
   const plan = await prisma.billingPlan.findUnique({ where: { code }, include: { versions: { orderBy: { version: "desc" }, take: 1 } } });
   if (!plan) throw new AdminError("NOT_FOUND", "Plan not found.");
   const { features, periods } = cleanPlan(input);
+  const types = cleanTypes(plan.family as Family, input.propertyTypes);
   const last = plan.versions[0];
-  const pricing = { unitLimit: input.unitLimit, features, periods };
-  const before = last ? { unitLimit: last.unitLimit, features: last.features, periods: versionPeriods(last) } : null;
+  const pricing = { unitLimit: input.unitLimit, propertyTypes: types, features, periods };
+  const before = last ? { unitLimit: last.unitLimit, propertyTypes: versionTypes(last), features: last.features, periods: versionPeriods(last) } : null;
   const changed = !last || last.pricingModel !== "FLAT" || JSON.stringify(jsonSafe(before)) !== JSON.stringify(jsonSafe(pricing));
   return prisma.$transaction(async (tx) => {
     await tx.billingPlan.update({ where: { id: plan.id }, data: { name: input.name, description: input.description, isActive: input.isActive, sortOrder: input.sortOrder } });
     let version = last?.version ?? 0;
     if (changed) {
       version += 1;
-      await tx.billingPlanVersion.create({ data: versionData(plan.id, version, input.unitLimit, features, periods, input.effectiveFrom ?? new Date(), staffId) });
+      await tx.billingPlanVersion.create({ data: versionData(plan.id, version, input.unitLimit, features, periods, input.effectiveFrom ?? new Date(), staffId, types) });
     }
     await billingAudit(tx, staffId, changed ? "plan.new_version" : "plan.update", "plan", code, { name: plan.name, isActive: plan.isActive, sortOrder: plan.sortOrder, ...before }, { name: input.name, isActive: input.isActive, sortOrder: input.sortOrder, ...(changed ? { version, ...pricing } : {}) }, input.reason);
     return { code, version, newVersion: changed };
@@ -212,7 +232,7 @@ export const couponSchema = z
     freeAddons: z.array(z.object({ code: z.string().trim().min(2).max(40), quantity: z.number().int().min(1).max(100) }).strict()).max(5).nullable().optional(),
     audience: z.enum(COUPON_AUDIENCES),
     segmentRules: z
-      .object({ roles: z.array(z.string()).optional(), propertyKinds: z.array(z.enum(["PG", "RESIDENTIAL"])).optional(), cities: z.array(z.string().trim().max(60)).max(20).optional(), joinedWithinDays: z.number().int().min(1).optional(), expiredMoreThanDays: z.number().int().min(1).optional(), neverPaid: z.boolean().optional() })
+      .object({ roles: z.array(z.string()).optional(), propertyKinds: z.array(z.enum(["RESIDENTIAL", "PG", "COMMERCIAL", "LAND"])).optional(), cities: z.array(z.string().trim().max(60)).max(20).optional(), joinedWithinDays: z.number().int().min(1).optional(), expiredMoreThanDays: z.number().int().min(1).optional(), neverPaid: z.boolean().optional() })
       .strict()
       .nullable()
       .optional(),
@@ -274,25 +294,43 @@ function couponData(c: CouponInput) {
 }
 
 export function presentCoupon(c: Prisma.BillingCouponGetPayload<object>) {
-  return { ...c, maxDiscountPaise: c.maxDiscountPaise == null ? null : num(c.maxDiscountPaise), flatOffPaise: c.flatOffPaise == null ? null : num(c.flatOffPaise), minAmountPaise: num(c.minAmountPaise) };
+  const { imageKey, imageMime: _mime, ...rest } = c;
+  void _mime;
+  return { ...rest, imageUrl: imageKey ? couponImageUrl(c.id) : null, maxDiscountPaise: c.maxDiscountPaise == null ? null : num(c.maxDiscountPaise), flatOffPaise: c.flatOffPaise == null ? null : num(c.flatOffPaise), minAmountPaise: num(c.minAmountPaise) };
 }
 
-export async function createCoupon(staffId: string, input: CouponInput) {
+/** Tells Super Admins and Finance Admins that a coupon waits for approval. */
+async function notifyApprovers(code: string, creatorId: string) {
+  const roles = ["SUPER_ADMIN", "FINANCE_ADMIN"] as const;
+  const users = await prisma.user.findMany({ where: { accountStatus: "ACTIVE", id: { not: creatorId }, OR: [{ role: { in: [...roles] } }, { extraRoles: { some: { role: { in: [...roles] } } } }] }, select: { id: true }, take: 50 });
+  for (const u of users) await notify(u.id, "Coupon waiting for approval", `${code} needs your approval before landlords can use it.`, "/admin/billing?tab=coupons", undefined, { type: "COUPON_APPROVAL" });
+}
+
+/**
+ * Approval: big coupons need billing.coupons.approve by someone other than the creator. Super Admin is
+ * the final approver: their own big coupons go live at once (recorded as approved by them), and they
+ * can approve anyone's coupon.
+ */
+export async function createCoupon(staffId: string, input: CouponInput, superAdmin = false) {
   validateCoupon(input);
   const s = await billingSettings();
   const code = normalizeCode(input.code);
   if (await prisma.billingCoupon.findUnique({ where: { code } })) throw new AdminError("CONFLICT", "A coupon with this code already exists.");
   const big = needsApproval({ type: input.type, percentOff: input.percentOff ?? null, maxDiscountPaise: input.maxDiscountPaise ?? null, flatOffPaise: input.flatOffPaise ?? null }, s.approval_limit_paise);
-  const status = input.saveAsDraft ? "DRAFT" : big ? "PENDING_APPROVAL" : "ACTIVE";
+  const selfApproved = big && superAdmin && !input.saveAsDraft;
+  const status = input.saveAsDraft ? "DRAFT" : big && !superAdmin ? "PENDING_APPROVAL" : "ACTIVE";
   return prisma.$transaction(async (tx) => {
-    const c = await tx.billingCoupon.create({ data: { ...couponData(input), code, status, createdById: staffId } });
+    const c = await tx.billingCoupon.create({ data: { ...couponData(input), code, status, createdById: staffId, ...(selfApproved ? { approvedById: staffId, approvedAt: new Date() } : {}) } });
     await billingAudit(tx, staffId, "coupon.create", "coupon", c.id, null, presentCoupon(c));
     return presentCoupon(c);
+  }).then(async (c) => {
+    if (c.status === "PENDING_APPROVAL") await notifyApprovers(c.code, staffId);
+    return c;
   });
 }
 
 /** Edit: DRAFT / PENDING / PAUSED may change everything; ACTIVE only title, description, end date and limits. */
-export async function updateCoupon(staffId: string, id: string, input: CouponInput) {
+export async function updateCoupon(staffId: string, id: string, input: CouponInput, superAdmin = false) {
   const c = await prisma.billingCoupon.findUnique({ where: { id } });
   if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
   validateCoupon(input);
@@ -305,30 +343,50 @@ export async function updateCoupon(staffId: string, id: string, input: CouponInp
   } else {
     data = couponData(input);
     const big = needsApproval({ type: input.type, percentOff: input.percentOff ?? null, maxDiscountPaise: input.maxDiscountPaise ?? null, flatOffPaise: input.flatOffPaise ?? null }, s.approval_limit_paise);
-    if (c.status !== "PAUSED") status = input.saveAsDraft ? "DRAFT" : big ? "PENDING_APPROVAL" : "ACTIVE";
-    else if (big && !c.approvedById) status = "PENDING_APPROVAL";
+    if (c.status !== "PAUSED") status = input.saveAsDraft ? "DRAFT" : big && !superAdmin ? "PENDING_APPROVAL" : "ACTIVE";
+    else if (big && !superAdmin) status = "PENDING_APPROVAL";
     data.status = status;
+    // Changed terms need a fresh approval (Super Admin approves by saving).
     if (status === "PENDING_APPROVAL") data.approvedById = null;
+    if (big && superAdmin && status !== "DRAFT") Object.assign(data, { approvedById: staffId, approvedAt: new Date() });
   }
   return prisma.$transaction(async (tx) => {
     const u = await tx.billingCoupon.update({ where: { id }, data });
     await billingAudit(tx, staffId, "coupon.update", "coupon", id, presentCoupon(c), presentCoupon(u));
     return presentCoupon(u);
+  }).then(async (u) => {
+    if (u.status === "PENDING_APPROVAL" && c.status !== "PENDING_APPROVAL") await notifyApprovers(u.code, staffId);
+    return u;
   });
 }
 
-export async function approveCoupon(staffId: string, id: string, reason: string | null) {
+export async function approveCoupon(staffId: string, id: string, reason: string | null, superAdmin = false) {
   const c = await prisma.billingCoupon.findUnique({ where: { id } });
   if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
   if (c.status !== "PENDING_APPROVAL") throw new AdminError("STATE", "This coupon isn't waiting for approval.");
-  if (c.createdById === staffId) throw new AdminError("SELF_APPROVAL", "Someone else must approve a coupon you created.");
+  if (c.createdById === staffId && !superAdmin) throw new AdminError("SELF_APPROVAL", "Someone else must approve a coupon you created.");
+  if (c.validTo < new Date()) throw new AdminError("STATE", "This coupon has ended. Change its end date first.");
   await prisma.$transaction(async (tx) => {
     await tx.billingCoupon.update({ where: { id }, data: { status: "ACTIVE", approvedById: staffId, approvedAt: new Date() } });
-    await billingAudit(tx, staffId, "coupon.approve", "coupon", id, { status: c.status }, { status: "ACTIVE" }, reason);
+    await billingAudit(tx, staffId, c.createdById === staffId ? "coupon.approve_own" : "coupon.approve", "coupon", id, { status: c.status }, { status: "ACTIVE" }, reason);
   });
+  void notifyAssigned(id).catch(() => undefined);
+  if (c.createdById !== staffId) await notify(c.createdById, "Coupon approved", `${c.code} is approved and active now.`, "/admin/billing?tab=coupons", undefined, { type: "COUPON_APPROVED" });
 }
 
-export async function setCouponStatus(staffId: string, id: string, to: "ACTIVE" | "PAUSED" | "ARCHIVED", reason: string | null, canApprove: boolean) {
+/** Send a waiting coupon back to its creator as a draft, with a reason. */
+export async function rejectCoupon(staffId: string, id: string, reason: string) {
+  const c = await prisma.billingCoupon.findUnique({ where: { id } });
+  if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
+  if (c.status !== "PENDING_APPROVAL") throw new AdminError("STATE", "This coupon isn't waiting for approval.");
+  await prisma.$transaction(async (tx) => {
+    await tx.billingCoupon.update({ where: { id }, data: { status: "DRAFT", approvedById: null, approvedAt: null } });
+    await billingAudit(tx, staffId, "coupon.reject", "coupon", id, { status: c.status }, { status: "DRAFT" }, reason);
+  });
+  if (c.createdById !== staffId) await notify(c.createdById, "Coupon not approved", `${c.code} was sent back: ${reason}`, "/admin/billing?tab=coupons", undefined, { type: "COUPON_REJECTED" });
+}
+
+export async function setCouponStatus(staffId: string, id: string, to: "ACTIVE" | "PAUSED" | "ARCHIVED", reason: string | null, superAdmin: boolean) {
   const c = await prisma.billingCoupon.findUnique({ where: { id } });
   if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
   const allowed: Record<string, string[]> = { ACTIVE: ["PAUSED", "DRAFT"], PAUSED: ["ACTIVE"], ARCHIVED: ["DRAFT", "PAUSED", "ACTIVE", "EXPIRED", "PENDING_APPROVAL"] };
@@ -337,59 +395,181 @@ export async function setCouponStatus(staffId: string, id: string, to: "ACTIVE" 
   if (to === "ACTIVE" && c.status === "DRAFT") {
     const s = await billingSettings();
     const big = needsApproval({ type: c.type as never, percentOff: c.percentOff, maxDiscountPaise: c.maxDiscountPaise == null ? null : num(c.maxDiscountPaise), flatOffPaise: c.flatOffPaise == null ? null : num(c.flatOffPaise) }, s.approval_limit_paise);
-    if (big && !c.approvedById) {
+    if (big && !c.approvedById && !superAdmin) {
       await prisma.$transaction(async (tx) => {
         await tx.billingCoupon.update({ where: { id }, data: { status: "PENDING_APPROVAL" } });
         await billingAudit(tx, staffId, "coupon.submit", "coupon", id, { status: c.status }, { status: "PENDING_APPROVAL" }, reason);
       });
+      await notifyApprovers(c.code, staffId);
       return "PENDING_APPROVAL";
     }
   }
-  void canApprove;
+  const approveNow = to === "ACTIVE" && c.status === "DRAFT" && superAdmin && !c.approvedById;
   await prisma.$transaction(async (tx) => {
-    await tx.billingCoupon.update({ where: { id }, data: { status: to } });
+    await tx.billingCoupon.update({ where: { id }, data: { status: to, ...(approveNow ? { approvedById: staffId, approvedAt: new Date() } : {}) } });
     await billingAudit(tx, staffId, `coupon.${to.toLowerCase()}`, "coupon", id, { status: c.status }, { status: to }, reason);
   });
+  if (to === "ACTIVE") void notifyAssigned(id).catch(() => undefined);
   return to;
 }
 
+/** Coupon detail: who used it, when and on what; who it was given to. */
 export async function couponDetail(id: string) {
   const c = await prisma.billingCoupon.findUnique({ where: { id } });
   if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
-  const [redemptions, assigned, people] = await Promise.all([
-    prisma.billingCouponRedemption.findMany({ where: { couponId: id }, orderBy: { createdAt: "desc" }, take: 100 }),
+  const [redemptions, assignments, assignedCount, people] = await Promise.all([
+    prisma.billingCouponRedemption.findMany({ where: { couponId: id }, orderBy: { createdAt: "desc" }, take: 500 }),
+    prisma.billingCouponAssignment.findMany({ where: { couponId: id }, orderBy: { createdAt: "desc" }, take: 500 }),
     prisma.billingCouponAssignment.count({ where: { couponId: id } }),
     prisma.user.findMany({ where: { id: { in: [c.createdById, ...(c.approvedById ? [c.approvedById] : [])] } }, select: { id: true, fullName: true } }),
   ]);
-  const users = await prisma.user.findMany({ where: { id: { in: redemptions.map((r) => r.userId) } }, select: { id: true, fullName: true, phoneNumber: true } });
-  const totalDiscount = redemptions.filter((r) => r.status === "REDEEMED").reduce((a, r) => a + num(r.discountPaise), 0);
+  const orderIds = redemptions.map((r) => r.orderId).filter((x): x is string => !!x);
+  const [users, orders] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: [...new Set([...redemptions.map((r) => r.userId), ...assignments.map((a) => a.userId)])] } }, select: { id: true, fullName: true, phoneNumber: true } }),
+    prisma.billingOrder.findMany({ where: { id: { in: orderIds } }, select: { id: true, purpose: true, items: true, totalPaise: true, subtotalPaise: true, status: true, paidAt: true } }),
+  ]);
+  const invoices = await prisma.billingInvoice.findMany({ where: { orderId: { in: orderIds } }, select: { id: true, orderId: true, number: true } });
+  const userOf = (uid: string) => users.find((u) => u.id === uid) ?? { id: uid, fullName: "Unknown", phoneNumber: null };
+  const usedBy = new Set(redemptions.filter((r) => r.status === "REDEEMED").map((r) => r.userId));
+  const redeemed = redemptions.filter((r) => r.status === "REDEEMED");
   return {
     coupon: presentCoupon(c),
     createdBy: people.find((p) => p.id === c.createdById)?.fullName ?? null,
     approvedBy: c.approvedById ? (people.find((p) => p.id === c.approvedById)?.fullName ?? null) : null,
-    assigned,
-    totalDiscountPaise: totalDiscount,
-    redemptions: redemptions.map((r) => ({ id: r.id, status: r.status, discountPaise: num(r.discountPaise), orderId: r.orderId, createdAt: r.createdAt, user: users.find((u) => u.id === r.userId) ?? null })),
+    assigned: assignedCount,
+    usedCount: redeemed.length,
+    totalDiscountPaise: redeemed.reduce((a, r) => a + num(r.discountPaise), 0),
+    /** REDEEMED = used; RESERVED = in a checkout right now; RELEASED = checkout not finished (not counted). */
+    redemptions: redemptions.map((r) => {
+      const o = r.orderId ? orders.find((x) => x.id === r.orderId) : null;
+      const items = (o?.items ?? {}) as { planName?: string; addonName?: string; periodMonths?: number; quantity?: number };
+      return {
+        id: r.id,
+        status: r.status,
+        discountPaise: num(r.discountPaise),
+        createdAt: r.createdAt,
+        usedAt: r.status === "REDEEMED" ? (o?.paidAt ?? r.updatedAt) : null,
+        user: userOf(r.userId),
+        order: o
+          ? {
+              id: o.id,
+              purpose: o.purpose,
+              title: items.planName ? `${items.planName}${items.periodMonths ? `, ${items.periodMonths === 1 ? "1 month" : `${items.periodMonths} months`}` : ""}` : items.addonName ? `${items.addonName} x ${items.quantity ?? 1}` : o.purpose,
+              pricePaise: num(o.subtotalPaise),
+              paidPaise: num(o.totalPaise),
+              status: o.status,
+              invoice: invoices.find((i) => i.orderId === o.id) ?? null,
+            }
+          : null,
+        /** No order: a free plan / free add-on / extra days coupon redeemed directly. */
+        redeemedWithoutPayment: !r.orderId,
+      };
+    }),
+    assignments: assignments.map((a) => ({ user: userOf(a.userId), givenAt: a.createdAt, notifiedAt: a.notifiedAt, used: usedBy.has(a.userId) })),
   };
 }
 
-/** ASSIGNED coupons: give it to landlords by phone (they get an "offer for you" notification). */
-export async function assignCoupon(staffId: string, id: string, phones: string[]) {
+/** "+91 98765 43210", "9876543210", "919876543210" → "+919876543210" (Indian numbers; others need their "+code"). */
+export function normalizePhone(raw: string): string | null {
+  const t = raw.trim();
+  const digits = t.replace(/\D/g, "");
+  if (t.startsWith("+")) return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+  if (digits.length === 10 && /^[6-9]/.test(digits)) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
+  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
+  return null;
+}
+
+export const couponImageUrl = (id: string) => `/api/v1/files/coupons/${id}`;
+
+export const assignSchema = z
+  .object({
+    phones: z.array(z.string().trim().max(20)).max(5000).default([]),
+    userIds: z.array(z.string().uuid()).max(5000).default([]),
+    /** Every active landlord. */
+    all: z.boolean().default(false),
+  })
+  .strict();
+
+const landlordWhere = { accountStatus: "ACTIVE" as const, deletedAt: null, OR: [{ role: "LANDLORD" as const }, { extraRoles: { some: { role: "LANDLORD" as const } } }] };
+
+/**
+ * ASSIGNED coupons: give to landlords chosen by phone, from the list, or all landlords. They get an
+ * "offer for you" notification (with the coupon picture) once the coupon is active.
+ */
+export async function assignCoupon(staffId: string, id: string, input: z.infer<typeof assignSchema>) {
   const c = await prisma.billingCoupon.findUnique({ where: { id } });
   if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
   if (c.audience !== "ASSIGNED") throw new AdminError("STATE", "Only coupons for chosen landlords can be assigned.");
-  const users = await prisma.user.findMany({ where: { phoneNumber: { in: phones }, deletedAt: null }, select: { id: true, phoneNumber: true } });
-  const found = new Set(users.map((u) => u.phoneNumber));
-  const missing = phones.filter((p) => !found.has(p));
-  await prisma.billingCouponAssignment.createMany({ data: users.map((u) => ({ couponId: id, userId: u.id })), skipDuplicates: true });
-  await billingAudit(prisma, staffId, "coupon.assign", "coupon", id, null, { users: users.map((u) => u.id) });
-  if (c.status === "ACTIVE") {
-    for (const u of users) {
-      await notify(u.id, "An offer for you", `${c.title}. Use code ${c.code} when you buy or renew a plan.`, "/billing", undefined, { type: "OFFER_FOR_YOU" });
-      await prisma.billingCouponAssignment.update({ where: { couponId_userId: { couponId: id, userId: u.id } }, data: { notifiedAt: new Date() } });
+  if (c.status === "EXPIRED" || c.status === "ARCHIVED") throw new AdminError("STATE", "This coupon has ended.");
+  let users: Array<{ id: string; phoneNumber: string | null }>;
+  let invalid = 0;
+  let notFound = 0;
+  if (input.all) {
+    users = await prisma.user.findMany({ where: landlordWhere, select: { id: true, phoneNumber: true } });
+  } else {
+    const phones = new Set<string>();
+    for (const raw of input.phones) {
+      const p = normalizePhone(raw);
+      if (p) phones.add(p);
+      else invalid++;
     }
+    const byPhone = phones.size ? await prisma.user.findMany({ where: { ...landlordWhere, phoneNumber: { in: [...phones] } }, select: { id: true, phoneNumber: true } }) : [];
+    notFound = phones.size - byPhone.length;
+    const byId = input.userIds.length ? await prisma.user.findMany({ where: { ...landlordWhere, id: { in: input.userIds } }, select: { id: true, phoneNumber: true } }) : [];
+    users = [...new Map([...byPhone, ...byId].map((u) => [u.id, u])).values()];
   }
-  return { assigned: users.length, notFound: missing.length };
+  if (!users.length) throw new AdminError("INVALID", invalid || notFound ? "None of these numbers belong to a SafeRent landlord." : "Choose at least one landlord.");
+  const before = await prisma.billingCouponAssignment.count({ where: { couponId: id } });
+  for (let i = 0; i < users.length; i += 1000) {
+    await prisma.billingCouponAssignment.createMany({ data: users.slice(i, i + 1000).map((u) => ({ couponId: id, userId: u.id })), skipDuplicates: true });
+  }
+  const added = (await prisma.billingCouponAssignment.count({ where: { couponId: id } })) - before;
+  await billingAudit(prisma, staffId, input.all ? "coupon.assign_all" : "coupon.assign", "coupon", id, null, { added, chosen: users.length });
+  // Notifications in the background (all landlords can be many).
+  if (c.status === "ACTIVE") void notifyAssigned(id).catch(() => console.error("[billing] coupon notifications failed", { couponId: id }));
+  return { assigned: users.length, added, alreadyHad: users.length - added, notFound, invalid };
+}
+
+/** "Offer for you" to assigned landlords not told yet (after assigning, or when the coupon becomes active). */
+export async function notifyAssigned(couponId: string): Promise<number> {
+  const c = await prisma.billingCoupon.findUnique({ where: { id: couponId } });
+  if (!c || c.status !== "ACTIVE" || c.audience !== "ASSIGNED") return 0;
+  const pending = await prisma.billingCouponAssignment.findMany({ where: { couponId, notifiedAt: null }, select: { userId: true } });
+  const image = c.imageKey ? couponImageUrl(c.id) : null;
+  const body = `${c.title}. Use code ${c.code} when you buy or renew a plan${c.validTo ? ` (valid till ${c.validTo.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })})` : ""}.`;
+  for (const a of pending) {
+    // With a picture the app builds the notification itself (it loads the protected image), like announcements.
+    await notify(a.userId, "An offer for you", body, "/billing", undefined, { type: "OFFER_FOR_YOU", couponId: c.id, code: c.code }, image ? { dataOnly: true, imageUrl: image } : undefined);
+    await prisma.billingCouponAssignment.update({ where: { couponId_userId: { couponId, userId: a.userId } }, data: { notifiedAt: new Date() } });
+  }
+  if (pending.length) console.info("[billing] coupon offers sent", { couponId, count: pending.length });
+  return pending.length;
+}
+
+/**
+ * Delete a coupon that was never used (no checkout, no redemption). A used coupon stays for the
+ * records: archive it instead. Returns the picture file to remove.
+ */
+export async function deleteCoupon(staffId: string, id: string, reason: string): Promise<string | null> {
+  const c = await prisma.billingCoupon.findUnique({ where: { id } });
+  if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
+  const [redemptions, orders] = await Promise.all([prisma.billingCouponRedemption.count({ where: { couponId: id } }), prisma.billingOrder.count({ where: { couponId: id } })]);
+  if (redemptions || orders || c.redemptionsCount) throw new AdminError("STATE", "This coupon was already used, so it's kept for the records. Archive it instead.");
+  await prisma.$transaction(async (tx) => {
+    await tx.billingCouponAssignment.deleteMany({ where: { couponId: id } });
+    await tx.billingCoupon.delete({ where: { id } });
+    await billingAudit(tx, staffId, "coupon.delete", "coupon", id, presentCoupon(c), null, reason);
+  });
+  return c.imageKey;
+}
+
+export async function setCouponImage(staffId: string, id: string, file: { key: string; mime: string } | null) {
+  const c = await prisma.billingCoupon.findUnique({ where: { id } });
+  if (!c) throw new AdminError("NOT_FOUND", "Coupon not found.");
+  await prisma.billingCoupon.update({ where: { id }, data: { imageKey: file?.key ?? null, imageMime: file?.mime ?? null } });
+  await billingAudit(prisma, staffId, file ? "coupon.image_set" : "coupon.image_removed", "coupon", id, null, null);
+  return c.imageKey; // old file to remove
 }
 
 // ───── Landlords: subscriptions, trials, free slot ─────
@@ -449,12 +629,13 @@ export async function listSubscriptions(q: { q?: string; status?: string; family
 }
 
 /** Find any landlord (with or without a plan) by name, phone or email. */
-export async function findLandlords(q: string) {
-  if (q.trim().length < 3) return [];
+export async function findLandlords(q: string, take = 20) {
+  const term = q.trim();
   const users = await prisma.user.findMany({
-    where: { AND: [{ OR: [{ role: "LANDLORD" }, { extraRoles: { some: { role: "LANDLORD" } } }] }, { OR: [{ fullName: { contains: q } }, { phoneNumber: { contains: q } }, { email: { contains: q } }] }] },
+    where: { AND: [{ OR: [{ role: "LANDLORD" }, { extraRoles: { some: { role: "LANDLORD" } } }] }, { deletedAt: null }, term ? { OR: [{ fullName: { contains: term } }, { phoneNumber: { contains: term } }, { email: { contains: term } }] } : {}] },
     select: { id: true, fullName: true, phoneNumber: true, city: true },
-    take: 20,
+    orderBy: { fullName: "asc" },
+    take,
   });
   const subs = await prisma.billingSubscription.findMany({ where: { userId: { in: users.map((u) => u.id) } }, select: { userId: true, family: true, status: true } });
   return users.map((u) => ({ ...u, plans: subs.filter((s) => s.userId === u.id).map((s) => ({ family: s.family, status: s.status })) }));

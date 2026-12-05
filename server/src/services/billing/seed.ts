@@ -17,7 +17,7 @@ export async function syncBillingCatalog(): Promise<void> {
     // No version yet, or the old per seat / discount % format from the first billing release → a new version.
     const oldFormat = !!last && (last.pricingModel !== "FLAT" || (last.periods as Array<{ pricePaise?: number }>).some((x) => typeof x.pricePaise !== "number"));
     if (!last || oldFormat) {
-      await prisma.billingPlanVersion.create({ data: versionData(plan.id, (last?.version ?? 0) + 1, p.unitLimit, p.features, p.periods, last ? new Date() : new Date(0), null) });
+      await prisma.billingPlanVersion.create({ data: versionData(plan.id, (last?.version ?? 0) + 1, p.unitLimit, p.features, p.periods, last ? new Date() : new Date(0), null, p.propertyTypes) });
       if (oldFormat) await prisma.billingPlan.update({ where: { id: plan.id }, data: { name: p.name, description: p.description, sortOrder: p.sortOrder } });
     }
   }
@@ -30,7 +30,7 @@ export async function syncBillingCatalog(): Promise<void> {
 }
 
 /** A plan version row: one price per period (pricePaise / priceUnitMonths keep the shortest period for lists). */
-export function versionData(planId: string, version: number, unitLimit: number | null, features: FeatureMap, periods: PeriodOption[], effectiveFrom: Date, createdById: string | null) {
+export function versionData(planId: string, version: number, unitLimit: number | null, features: FeatureMap, periods: PeriodOption[], effectiveFrom: Date, createdById: string | null, propertyTypes: string[] | null = null) {
   const sorted = [...periods].sort((a, b) => a.months - b.months);
   return {
     planId,
@@ -41,6 +41,7 @@ export function versionData(planId: string, version: number, unitLimit: number |
     minChargePaise: BigInt(0),
     tierRules: Prisma.DbNull,
     unitLimit,
+    propertyTypes: propertyTypes && propertyTypes.length ? (propertyTypes as Prisma.InputJsonValue) : Prisma.DbNull,
     features: features as Prisma.InputJsonValue,
     periods: sorted as unknown as Prisma.InputJsonValue,
     effectiveFrom,

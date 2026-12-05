@@ -54,6 +54,44 @@ export function claim(current: SlotState | null, propertyId: string, kind: SlotK
   return { ...EMPTY_SLOT, status: "IN_USE", propertyId, kind };
 }
 
+/**
+ * A new property was created: the slot to save, or null to leave it. The person's first property takes
+ * the free slot right away (whether enforcement is on or not) when no live plan covers its type and it
+ * is their only property.
+ */
+export function claimOnCreate(i: { current: SlotState | null; propertyId: string; kind: SlotKind; coveredByPlan: boolean; otherProperties: number }): SlotState | null {
+  if (i.coveredByPlan || i.otherProperties > 0) return null;
+  if (i.current?.status === "IN_USE") return null; // already used on this or another property
+  if (!canClaim(i.current, i.propertyId)) return null;
+  return claim(i.current, i.propertyId, i.kind);
+}
+
+export interface BackfillLease {
+  id: string;
+  status: "ACTIVE" | "ENDED" | "TERMINATED";
+  startDate: Date;
+  endedAt: Date | null;
+}
+
+/**
+ * One time backfill for landlords who had properties before billing: the free slot goes to their oldest
+ * property. A tenancy there that already ended means the free chance is used up; a running one becomes
+ * the free tenancy. A live listing starts its free listing days now.
+ */
+export function backfillSlot(i: { propertyId: string; kind: SlotKind; leases: BackfillLease[]; listed: boolean; now: Date }, settings: Pick<BillingSettings, "free_listing_days">): SlotState {
+  const leases = [...i.leases].sort((a, b) => a.startDate.getTime() - b.startDate.getTime());
+  const ended = leases.filter((l) => l.status !== "ACTIVE");
+  const base: SlotState = { ...EMPTY_SLOT, status: "IN_USE", propertyId: i.propertyId, kind: i.kind };
+  if (ended.length) {
+    const first = leases[0]!;
+    const lastEnd = Math.max(...ended.map((l) => (l.endedAt ?? i.now).getTime()));
+    return { ...base, status: "USED_UP", firstLeaseId: first.id, usedUpAt: new Date(lastEnd), usedUpReason: "LEASE_ENDED" };
+  }
+  const running = leases.find((l) => l.status === "ACTIVE");
+  const listing = i.listed ? { startedAt: i.now, listingEndsAt: new Date(i.now.getTime() + settings.free_listing_days * 86_400_000) } : {};
+  return { ...base, ...listing, firstLeaseId: running?.id ?? null };
+}
+
 /** Free property deleted before anyone moved in → the chance comes back. Otherwise nothing changes. */
 export function onPropertyDeleted(s: SlotState, propertyId: string, hadTenant: boolean): SlotState {
   if (s.status !== "IN_USE" || s.propertyId !== propertyId) return s;

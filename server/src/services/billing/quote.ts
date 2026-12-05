@@ -8,7 +8,7 @@ import { addonPrice, breakup, planPrice, priceForMonths, PricingError, upgradeAm
 import { prisma } from "../../lib/prisma";
 import { CouponFailure, resolveCoupon } from "./couponService";
 import { billingSettings } from "./settings";
-import { billingStateOf, num, planWithVersion, versionPricing, type SubscriptionRow, type VersionRow } from "./state";
+import { billingStateOf, num, planWithVersion, unitsCoveredBy, versionPricing, versionTypes, type SubscriptionRow, type VersionRow } from "./state";
 
 /*
  * Quote = the full price breakup for a purchase, computed on the server. Checkout uses the same quote,
@@ -99,7 +99,8 @@ export async function quoteFor(userId: string, input: QuoteInput, opts: { strict
     const live = !!sub && (sub.status === "ACTIVE" || sub.status === "GRACE");
     const pricing = versionPricing(pv.version);
     const word = family === "PG" ? "beds" : "units";
-    if (pv.version.unitLimit != null && state.usage[family].units > pv.version.unitLimit) throw new QuoteError("UNIT_LIMIT", `This plan covers up to ${pv.version.unitLimit} ${word} and you have ${state.usage[family].units}. Choose a bigger plan.`);
+    const covered = unitsCoveredBy(state.properties, state.freePropertyId, { family, propertyTypes: versionTypes(pv.version) });
+    if (pv.version.unitLimit != null && covered.units > pv.version.unitLimit) throw new QuoteError("UNIT_LIMIT", `This plan covers up to ${pv.version.unitLimit} ${word} and you have ${covered.units}. Choose a bigger plan.`);
     const price = planPrice(pricing, input.periodMonths);
 
     // A trial / complimentary / coupon plan is simply replaced by a paid one (no proration).

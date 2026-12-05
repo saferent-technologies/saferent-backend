@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { RATE_LIMITS, REASONS } from "../config/constants";
+import { FAMILIES } from "../lib/billing/catalog";
 import { fail } from "../lib/errors";
 import { idParam, paged, pagination } from "../lib/http";
 import { sendStoredFile } from "../lib/uploads";
@@ -103,7 +104,7 @@ export async function orderStatus(req: Request, res: Response): Promise<void> {
   res.json({ order: presentOrder(o) });
 }
 
-const familySchema = z.enum(["RESIDENTIAL", "PG"]);
+const familySchema = z.enum(FAMILIES);
 const run = async <T>(fn: () => Promise<T>): Promise<T> => {
   try {
     return await fn();

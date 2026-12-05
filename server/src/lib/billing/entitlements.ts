@@ -1,83 +1,111 @@
-import { BOOLEAN_FEATURES, DEFAULT_PLANS, FREE_FEATURES, NUMBER_FEATURES, type BooleanFeature, type Family, type FeatureMap, type NumberFeature } from "./catalog";
+import { BOOLEAN_FEATURES, FREE_FEATURES, GROUP_LABELS, NUMBER_FEATURES, type BooleanFeature, type Family, type FeatureMap, type NumberFeature, type PropertyGroup } from "./catalog";
 import { freeCapacity, type SlotState } from "./freeSlot";
 
 /*
- * What a landlord may do now (pure). Inputs: their subscriptions (per family), the free slot and usage.
- * GRACE works like ACTIVE (with a renew banner). EXPIRED / CANCELLED give nothing: data stays readable,
- * paid actions are blocked with 402 PLAN_REQUIRED.
+ * What a landlord may do now (pure). A property is covered by a live plan of its group whose property
+ * types include its type, or by a live Complete (ALL) plan. GRACE works like ACTIVE (with a renew
+ * banner). EXPIRED / CANCELLED give nothing: data stays readable, paid actions are blocked with 402.
  */
 
-export type Reason = "FEATURE" | "UNIT_LIMIT" | "FREE_USED_UP" | "EXPIRED";
+export type Reason = "FEATURE" | "UNIT_LIMIT" | "TYPE_NOT_COVERED" | "FREE_USED_UP" | "EXPIRED";
 
 // ───── Billing units ─────
 
 export interface PropertyForBilling {
   id: string;
+  typeKey: string;
+  group: PropertyGroup;
   structure: "MULTI_UNIT" | "VILLA" | "SINGLE_UNIT" | "ROOMS_BEDS";
   archived: boolean;
-  /** Active, non-archived units (flats, villas, portions, plots). */
+  /** Active, non-archived units (flats, villas, portions, shops, plots). */
   units: Array<{ occupied: boolean }>;
   /** Active beds (PG / hostel). */
   beds: Array<{ occupied: boolean }>;
 }
 
-export const familyOf = (structure: PropertyForBilling["structure"]): Family => (structure === "ROOMS_BEDS" ? "PG" : "RESIDENTIAL");
-
-/** Units a property counts as: single unit properties 1; apartments / buildings / villa communities each unit; PG / hostel each bed. */
-export function unitsOf(p: PropertyForBilling): { units: number; occupied: number } {
+/** Units a property counts as: single unit properties 1; buildings / communities each unit; PG / hostel each bed. */
+export function unitsOf(p: Pick<PropertyForBilling, "structure" | "archived" | "units" | "beds">): { units: number; occupied: number } {
   if (p.archived) return { units: 0, occupied: 0 };
   if (p.structure === "ROOMS_BEDS") return { units: p.beds.length, occupied: p.beds.filter((b) => b.occupied).length };
   if (p.structure === "SINGLE_UNIT") return { units: 1, occupied: p.units.some((u) => u.occupied) ? 1 : 0 };
   return { units: Math.max(1, p.units.length), occupied: p.units.filter((u) => u.occupied).length };
 }
 
-export type Usage = Record<Family, { units: number; occupied: number }>;
-
-/** Usage per family, leaving out the free property (it doesn't count against a plan). */
-export function usageOf(properties: PropertyForBilling[], freePropertyId: string | null): Usage {
-  const u: Usage = { RESIDENTIAL: { units: 0, occupied: 0 }, PG: { units: 0, occupied: 0 } };
-  for (const p of properties) {
-    if (p.id === freePropertyId) continue;
-    const x = unitsOf(p);
-    u[familyOf(p.structure)].units += x.units;
-    u[familyOf(p.structure)].occupied += x.occupied;
-  }
-  return u;
-}
-
-// ───── Entitlements ─────
+// ───── Plans ─────
 
 export interface SubscriptionState {
   family: Family;
   planCode: string;
   status: "ACTIVE" | "GRACE" | "EXPIRED" | "CANCELLED";
   unitLimit: number | null;
+  /** Property type keys covered. NULL = every type of the group (ALL: every type). */
+  propertyTypes: string[] | null;
   features: FeatureMap;
 }
 
-export interface Entitlements {
-  features: Record<BooleanFeature, boolean>;
-  allowances: Record<NumberFeature, number>;
-  families: Record<Family, { live: boolean; planCode: string | null; status: SubscriptionState["status"] | null; unitLimit: number | null; unitsUsed: number; occupied: number; features: FeatureMap }>;
-  free: { live: boolean; propertyId: string | null };
+/** Active plans for suggestions (cheapest fitting plan first). */
+export interface PlanOffer {
+  code: string;
+  family: Family;
+  sortOrder: number;
+  propertyTypes: string[] | null;
+  features: FeatureMap;
+  unitLimit: number | null;
 }
 
-const live = (s: SubscriptionState | undefined) => !!s && (s.status === "ACTIVE" || s.status === "GRACE");
+export const isLive = (s: Pick<SubscriptionState, "status"> | undefined | null) => !!s && (s.status === "ACTIVE" || s.status === "GRACE");
 
-export function entitlementsOf(subs: SubscriptionState[], free: SlotState | null, usage: Usage): Entitlements {
+export function coversType(s: Pick<SubscriptionState, "family" | "propertyTypes">, target: { typeKey: string; group: PropertyGroup }): boolean {
+  if (s.family !== "ALL" && s.family !== target.group) return false;
+  return !s.propertyTypes || s.propertyTypes.length === 0 || s.propertyTypes.includes(target.typeKey);
+}
+
+export interface PlanUsage extends SubscriptionState {
+  live: boolean;
+  unitsUsed: number;
+  occupied: number;
+}
+
+export interface Entitlements {
+  /** Account wide: any live plan (or the free property) has it. */
+  features: Record<BooleanFeature, boolean>;
+  allowances: Record<NumberFeature, number>;
+  plans: PlanUsage[];
+  free: { live: boolean; propertyId: string | null };
+  /** Properties (not free, not archived) that no live plan covers. */
+  uncovered: Array<{ id: string; typeKey: string; group: PropertyGroup }>;
+  offers: PlanOffer[];
+}
+
+/** The live plan that covers a type: the group plan first, else Complete. */
+export function coverOf(plans: PlanUsage[], target: { typeKey: string; group: PropertyGroup }): PlanUsage | null {
+  return plans.find((p) => p.live && p.family === target.group && coversType(p, target)) ?? plans.find((p) => p.live && p.family === "ALL" && coversType(p, target)) ?? null;
+}
+
+export function entitlementsOf(subs: SubscriptionState[], free: SlotState | null, properties: PropertyForBilling[], offers: PlanOffer[] = []): Entitlements {
   const features = Object.fromEntries(BOOLEAN_FEATURES.map((k) => [k, false])) as Record<BooleanFeature, boolean>;
   const allowances = Object.fromEntries(NUMBER_FEATURES.map((k) => [k, 0])) as Record<NumberFeature, number>;
   const freeLive = free?.status === "IN_USE";
   if (freeLive) for (const k of BOOLEAN_FEATURES) if (FREE_FEATURES[k]) features[k] = true;
-  const families = {} as Entitlements["families"];
-  for (const fam of ["RESIDENTIAL", "PG"] as const) {
-    const s = subs.find((x) => x.family === fam);
-    families[fam] = { live: live(s), planCode: s?.planCode ?? null, status: s?.status ?? null, unitLimit: s?.unitLimit ?? null, unitsUsed: usage[fam].units, occupied: usage[fam].occupied, features: live(s) ? s!.features : {} };
-    if (!live(s)) continue;
-    for (const k of BOOLEAN_FEATURES) if (s!.features[k]) features[k] = true;
-    for (const k of NUMBER_FEATURES) allowances[k] = Math.max(allowances[k], Number(s!.features[k] ?? 0));
+  const plans: PlanUsage[] = subs.map((s) => ({ ...s, live: isLive(s), unitsUsed: 0, occupied: 0 }));
+  for (const p of plans) {
+    if (!p.live) continue;
+    for (const k of BOOLEAN_FEATURES) if (p.features[k]) features[k] = true;
+    for (const k of NUMBER_FEATURES) allowances[k] = Math.max(allowances[k], Number(p.features[k] ?? 0));
   }
-  return { features, allowances, families, free: { live: freeLive, propertyId: free?.propertyId ?? null } };
+  const uncovered: Entitlements["uncovered"] = [];
+  for (const prop of properties) {
+    if (prop.archived || (freeLive && prop.id === free?.propertyId)) continue;
+    const cover = coverOf(plans, prop);
+    if (!cover) {
+      uncovered.push({ id: prop.id, typeKey: prop.typeKey, group: prop.group });
+      continue;
+    }
+    const u = unitsOf(prop);
+    cover.unitsUsed += u.units;
+    cover.occupied += u.occupied;
+  }
+  return { features, allowances, plans, free: { live: freeLive, propertyId: free?.propertyId ?? null }, uncovered, offers };
 }
 
 export interface Block {
@@ -87,44 +115,71 @@ export interface Block {
   message: string;
 }
 
-/** Default plan codes to suggest (plans added in the portal are offered by the app's plan list). */
-const STARTER_OF: Record<Family, string> = { RESIDENTIAL: "STARTER", PG: "PG_STARTER" };
-const PRO_OF: Record<Family, string> = { RESIDENTIAL: "PRO", PG: "PG_PRO" };
-export const suggestFor = (family: Family, current: string | null) => (current ? PRO_OF[family] : STARTER_OF[family]);
-/** No plan yet: the starter plan when it includes the feature, else the pro plan. */
-const planWith = (family: Family, feature: BooleanFeature) => (DEFAULT_PLANS.find((p) => p.code === STARTER_OF[family])?.features[feature] ? STARTER_OF[family] : PRO_OF[family]);
+export interface Target {
+  typeKey: string;
+  group: PropertyGroup;
+  /** "Office space", "Apartment" … for messages. */
+  typeLabel?: string;
+}
 
-/**
- * A landlord action that needs a feature. `freeCovered`: the action is on the free property within
- * the free tenancy (listing / lease + rent tracking are allowed there).
- */
-export function checkFeature(e: Entitlements, feature: BooleanFeature, family: Family, opts: { freeCovered?: boolean } = {}): Block | null {
-  const f = e.families[family];
-  if (opts.freeCovered && e.free.live && FREE_FEATURES[feature]) return null;
-  if (f.live) {
-    if (f.features[feature]) return null;
-    return { reason: "FEATURE", feature, suggestedPlan: PRO_OF[family], message: "Upgrade your plan to use this feature." };
-  }
-  if (f.status === "EXPIRED" || f.status === "CANCELLED") return { reason: "EXPIRED", feature, suggestedPlan: f.planCode ?? suggestFor(family, null), message: "Your plan has expired. Renew it to continue." };
-  if (opts.freeCovered === false && e.free.propertyId) return { reason: "FREE_USED_UP", feature, suggestedPlan: planWith(family, feature), message: "Your free plan covers your first property and its first tenancy. Choose a plan to continue." };
-  return { reason: "FEATURE", feature, suggestedPlan: planWith(family, feature), message: "Choose a plan to use this feature." };
+/** Cheapest fitting plan (lowest level) for a type and feature; Complete last. Falls back to COMPLETE. */
+export function suggestPlan(offers: PlanOffer[], target: Target, feature?: BooleanFeature, minLevelAbove?: { family: Family; sortOrder: number }): string {
+  const fit = offers
+    .filter((o) => coversType(o, target) && (!feature || o.features[feature]))
+    .filter((o) => !minLevelAbove || o.family !== minLevelAbove.family || o.sortOrder > minLevelAbove.sortOrder)
+    .sort((a, b) => (a.family === "ALL" ? 1 : 0) - (b.family === "ALL" ? 1 : 0) || a.sortOrder - b.sortOrder);
+  return fit[0]?.code ?? "COMPLETE";
+}
+
+const typeWord = (t: Target) => t.typeLabel ?? GROUP_LABELS[t.group].toLowerCase();
+
+/** The last (not live) plan that would have covered this type, for "renew" messages. */
+function lapsedCover(e: Entitlements, t: Target) {
+  return e.plans.find((p) => !p.live && coversType(p, t) && (p.status === "EXPIRED" || p.status === "CANCELLED"));
 }
 
 /**
- * Adding units (a property, a flat, a bed). `adding` = how many units the action adds to this family.
- * The free slot covers the first property (1 unit, or up to N PG beds) when it can still be claimed.
+ * A landlord action that needs a feature on a property of this type. `freeCovered`: the action is on the
+ * free property (listing / lease + rent tracking are allowed there).
  */
-export function checkUnitSlot(e: Entitlements, family: Family, adding: number, opts: { freeClaimable: boolean; freeKind?: "UNIT" | "PG_BEDS"; freeBedsLimit?: number }): Block | null {
-  const f = e.families[family];
-  if (f.live) {
-    if (f.unitLimit != null && f.unitsUsed + adding > f.unitLimit) return { reason: "UNIT_LIMIT", suggestedPlan: PRO_OF[family], message: `Your plan covers up to ${f.unitLimit} ${family === "PG" ? "beds" : "units"}. Upgrade to add more.` };
+export function checkFeature(e: Entitlements, feature: BooleanFeature, target: Target, opts: { freeCovered?: boolean } = {}): Block | null {
+  if (opts.freeCovered && e.free.live && FREE_FEATURES[feature]) return null;
+  const cover = coverOf(e.plans, target);
+  if (cover) {
+    if (cover.features[feature]) return null;
+    // Complete may cover it even when the group plan doesn't have the feature.
+    const all = e.plans.find((p) => p.live && p.family === "ALL" && coversType(p, target) && p.features[feature]);
+    if (all) return null;
+    return { reason: "FEATURE", feature, suggestedPlan: suggestPlan(e.offers, target, feature, { family: cover.family, sortOrder: e.offers.find((o) => o.code === cover.planCode)?.sortOrder ?? 0 }), message: "Upgrade your plan to use this feature." };
+  }
+  const lapsed = lapsedCover(e, target);
+  if (lapsed) return { reason: "EXPIRED", feature, suggestedPlan: lapsed.planCode, message: "Your plan has expired. Renew it to continue." };
+  if (opts.freeCovered === false && e.free.propertyId) return { reason: "FREE_USED_UP", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: "Your free plan covers your first property and its first tenancy. Choose a plan to continue." };
+  if (e.plans.some((p) => p.live)) return { reason: "TYPE_NOT_COVERED", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: `Your plan doesn't cover ${typeWord(target)}. Choose a plan for it, or SafeRent Complete.` };
+  return { reason: "FEATURE", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: "Choose a plan to use this feature." };
+}
+
+/**
+ * Adding units (a property, a flat, a bed) of this type. The free slot covers the first property
+ * (1 unit, or up to N PG beds) when it can still be claimed.
+ */
+export function checkUnitSlot(e: Entitlements, target: Target, adding: number, opts: { freeClaimable: boolean; freeKind?: "UNIT" | "PG_BEDS"; freeBedsLimit?: number }): Block | null {
+  const word = target.group === "PG" ? "beds" : "units";
+  const cover = coverOf(e.plans, target);
+  if (cover) {
+    if (cover.unitLimit != null && cover.unitsUsed + adding > cover.unitLimit) {
+      return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(e.offers.filter((o) => o.unitLimit == null || o.unitLimit >= cover.unitsUsed + adding), target, undefined, { family: cover.family, sortOrder: e.offers.find((o) => o.code === cover.planCode)?.sortOrder ?? 0 }), message: `Your plan covers up to ${cover.unitLimit} ${word}. Upgrade to add more.` };
+    }
     return null;
   }
-  if (opts.freeClaimable && f.unitsUsed === 0) {
+  const anyUsed = e.plans.some((p) => p.unitsUsed > 0) || e.uncovered.length > 0;
+  if (opts.freeClaimable && !anyUsed) {
     const cap = opts.freeKind ? freeCapacity(opts.freeKind, { free_pg_beds: opts.freeBedsLimit ?? 10 }) : 1;
     if (adding <= cap) return null;
-    return { reason: "UNIT_LIMIT", suggestedPlan: suggestFor(family, null), message: family === "PG" ? `The free plan covers up to ${cap} beds. Choose a plan to add more.` : "The free plan covers one unit. Choose a plan to add more." };
+    return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(e.offers, target), message: target.group === "PG" ? `The free plan covers up to ${cap} beds. Choose a plan to add more.` : "The free plan covers one unit. Choose a plan to add more." };
   }
-  if (f.status === "EXPIRED" || f.status === "CANCELLED") return { reason: "EXPIRED", suggestedPlan: f.planCode ?? suggestFor(family, null), message: "Your plan has expired. Renew it to continue." };
-  return { reason: "FREE_USED_UP", suggestedPlan: suggestFor(family, null), message: "Your free property is already used. Choose a plan to add more." };
+  const lapsed = lapsedCover(e, target);
+  if (lapsed) return { reason: "EXPIRED", suggestedPlan: lapsed.planCode, message: "Your plan has expired. Renew it to continue." };
+  if (e.plans.some((p) => p.live)) return { reason: "TYPE_NOT_COVERED", suggestedPlan: suggestPlan(e.offers, target), message: `Your plan doesn't cover ${typeWord(target)}. Choose a plan for it, or SafeRent Complete.` };
+  return { reason: "FREE_USED_UP", suggestedPlan: suggestPlan(e.offers, target), message: "Your free property is already used. Choose a plan to add more." };
 }

@@ -156,7 +156,7 @@ export async function createProperty(req: Request, res: Response): Promise<void>
     fail("invalid-argument", REASONS.INVALID_INPUT, "Enter the landlord's registered phone number.");
   }
 
-  await newPropertyBlock(req, ownerId, type.structure as never);
+  await newPropertyBlock(req, ownerId, type.key);
   const created = await prisma.$transaction(async (tx) => {
     const code = await nextCode(tx, ID_PREFIX.PROPERTY);
     const property = await tx.property.create({

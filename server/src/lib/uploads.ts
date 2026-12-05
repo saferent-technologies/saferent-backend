@@ -98,6 +98,8 @@ export const uploadVaultPages: RequestHandler = multer({
 }).array("files", 2);
 /** Announcement picture, multipart field "image". */
 export const uploadAnnouncementImage: RequestHandler[] = [uploader("announcements", UPLOADS.IMAGE_TYPES).single("image"), verifyContent("image")];
+/** Coupon offer picture (portal), multipart field "image". */
+export const uploadCouponImage: RequestHandler[] = [uploader("coupons", UPLOADS.IMAGE_TYPES).single("image"), verifyContent("image")];
 /** Tenant rent payment proof (screenshot / photo), multipart field "proof". */
 export const uploadPaymentProof: RequestHandler[] = [uploader("payment-proofs", UPLOADS.IMAGE_TYPES).single("proof"), verifyContent("image")];
 export const uploadSelfie: RequestHandler[] = [uploader("kyc", UPLOADS.IMAGE_TYPES).single("file"), verifyContent("image")];

@@ -14,7 +14,7 @@ import { LandlordsTab } from "./BillingLandlords";
 import { InvoicesTab, PaymentsTab } from "./BillingPayments";
 import { PlansTab } from "./BillingPlans";
 import { AuditTab, SettingsTab, WebhooksTab } from "./BillingSystem";
-import { rupees } from "./shared";
+import { GROUP_LABELS, rupees } from "./shared";
 
 type Tab = "dashboard" | "landlords" | "coupons" | "plans" | "payments" | "invoices" | "webhooks" | "settings" | "audit";
 
@@ -93,7 +93,7 @@ function DashboardTab({ onOpen }: { onOpen: (t: Tab) => void }) {
             <table className="w-full text-sm">
               <thead className="text-left text-xs uppercase text-muted"><tr><th className="py-2">Plan</th><th>Active</th><th>Grace</th></tr></thead>
               <tbody className="divide-y divide-line">
-                {data.plans.map((p) => <tr key={p.code}><td className="py-2 font-medium">{p.name} <span className="text-xs text-muted">{p.family === "PG" ? "PG" : "Residential"}</span></td><td>{p.active}</td><td>{p.grace}</td></tr>)}
+                {data.plans.map((p) => <tr key={p.code}><td className="py-2 font-medium">{p.name} <span className="text-xs text-muted">{GROUP_LABELS[p.family] ?? p.family}</span></td><td>{p.active}</td><td>{p.grace}</td></tr>)}
               </tbody>
             </table>
           )}

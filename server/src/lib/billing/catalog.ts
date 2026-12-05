@@ -3,8 +3,22 @@
  * portal), and the FREE plan's features. Money in integer paise.
  */
 
-export const FAMILIES = ["RESIDENTIAL", "PG"] as const;
+/**
+ * Plan groups. A landlord has at most one plan per group. Each property belongs to one group by its type
+ * (PG / hostel → PG, commercial types → COMMERCIAL, land → LAND, other homes → RESIDENTIAL). ALL is the
+ * Complete plan: every property type and every feature.
+ */
+export const FAMILIES = ["RESIDENTIAL", "PG", "COMMERCIAL", "LAND", "ALL"] as const;
 export type Family = (typeof FAMILIES)[number];
+export type PropertyGroup = Exclude<Family, "ALL">;
+export const GROUP_LABELS: Record<Family, string> = { RESIDENTIAL: "Homes and flats", PG: "PG and hostels", COMMERCIAL: "Commercial", LAND: "Land and plots", ALL: "All property types" };
+/** Group of a property type (catalog category + structure). */
+export function groupOfType(category: string | undefined, structure: string | undefined): PropertyGroup {
+  if (structure === "ROOMS_BEDS") return "PG";
+  if (category === "COMMERCIAL") return "COMMERCIAL";
+  if (category === "LAND") return "LAND";
+  return "RESIDENTIAL";
+}
 
 /** Feature keys stored on each plan version. Boolean features gate landlord actions; numbers are allowances. */
 export const BOOLEAN_FEATURES = [
@@ -90,75 +104,37 @@ export interface PlanSeed {
   code: string;
   name: string;
   family: Family;
-  /** Bigger plans have a higher order: moving to a higher order is an upgrade, lower is a downgrade. */
+  /** Bigger plans have a higher order: moving to a higher order in the same group is an upgrade. */
   sortOrder: number;
   description: string;
-  /** Units (flats / houses) for RESIDENTIAL, beds for PG. NULL = unlimited. */
+  /** Units (flats / houses / shops / plots), or beds for PG. NULL = unlimited. */
   unitLimit: number | null;
+  /** Property type keys this plan covers. NULL = every type of its group (ALL: every type). */
+  propertyTypes: string[] | null;
   features: FeatureMap;
   periods: PeriodOption[];
 }
 
 const PG_STARTER_FEATURES: FeatureMap = { ...STARTER_FEATURES, tenant_reports_included: 3 };
-const PG_PRO_FEATURES: FeatureMap = { ...PRO_FEATURES };
+const ALL_FEATURES: FeatureMap = { ...PRO_FEATURES, tenant_reports_included: 25, free_boosts_per_month: 3 };
+const LAND_FEATURES: FeatureMap = { ...STARTER_FEATURES, maintenance_requests: false, tenant_reports_included: 0 };
+const month = (m: number, y: number): PeriodOption[] => [
+  { months: 1, pricePaise: m },
+  { months: 12, pricePaise: y },
+];
 
 /**
- * Starting plans (seeded once; prices, features and limits are then set in the portal, which can also
- * add new plans). One price per period, no per seat pricing.
+ * Starting plans (seeded once; prices, features, limits and property types are then set in the
+ * portal, which can also add new plans). One price per period, no per seat pricing.
  */
 export const DEFAULT_PLANS: PlanSeed[] = [
-  {
-    code: "STARTER",
-    name: "Landlord Starter",
-    family: "RESIDENTIAL",
-    sortOrder: 1,
-    description: "Up to 10 units. Leases, rent tracking, receipts, requests and documents.",
-    unitLimit: 10,
-    features: STARTER_FEATURES,
-    periods: [
-      { months: 1, pricePaise: 19_900 },
-      { months: 12, pricePaise: 199_900 },
-    ],
-  },
-  {
-    code: "PRO",
-    name: "Landlord Pro",
-    family: "RESIDENTIAL",
-    sortOrder: 2,
-    description: "Unlimited units and every feature.",
-    unitLimit: null,
-    features: PRO_FEATURES,
-    periods: [
-      { months: 1, pricePaise: 49_900 },
-      { months: 12, pricePaise: 499_900 },
-    ],
-  },
-  {
-    code: "PG_STARTER",
-    name: "PG Starter",
-    family: "PG",
-    sortOrder: 1,
-    description: "Up to 30 beds. Tenants, rent tracking, receipts, requests and documents.",
-    unitLimit: 30,
-    features: PG_STARTER_FEATURES,
-    periods: [
-      { months: 1, pricePaise: 29_900 },
-      { months: 12, pricePaise: 299_900 },
-    ],
-  },
-  {
-    code: "PG_PRO",
-    name: "PG Pro",
-    family: "PG",
-    sortOrder: 2,
-    description: "Unlimited beds and every feature.",
-    unitLimit: null,
-    features: PG_PRO_FEATURES,
-    periods: [
-      { months: 1, pricePaise: 79_900 },
-      { months: 12, pricePaise: 799_900 },
-    ],
-  },
+  { code: "STARTER", name: "Landlord Starter", family: "RESIDENTIAL", sortOrder: 1, description: "Homes and flats, up to 10 units. Leases, rent tracking, receipts, requests and documents.", unitLimit: 10, propertyTypes: null, features: STARTER_FEATURES, periods: month(19_900, 199_900) },
+  { code: "PRO", name: "Landlord Pro", family: "RESIDENTIAL", sortOrder: 2, description: "Homes and flats, unlimited units and every feature.", unitLimit: null, propertyTypes: null, features: PRO_FEATURES, periods: month(49_900, 499_900) },
+  { code: "PG_STARTER", name: "PG Starter", family: "PG", sortOrder: 1, description: "PG and hostels, up to 30 beds.", unitLimit: 30, propertyTypes: null, features: PG_STARTER_FEATURES, periods: month(29_900, 299_900) },
+  { code: "PG_PRO", name: "PG Pro", family: "PG", sortOrder: 2, description: "PG and hostels, unlimited beds and every feature.", unitLimit: null, propertyTypes: null, features: PRO_FEATURES, periods: month(79_900, 799_900) },
+  { code: "COMMERCIAL_PRO", name: "Commercial", family: "COMMERCIAL", sortOrder: 2, description: "Offices, shops, showrooms, warehouses and more. Every feature.", unitLimit: null, propertyTypes: null, features: PRO_FEATURES, periods: month(99_900, 999_900) },
+  { code: "LAND", name: "Land and plots", family: "LAND", sortOrder: 1, description: "Plots and land on rent or lease.", unitLimit: null, propertyTypes: null, features: LAND_FEATURES, periods: month(14_900, 149_900) },
+  { code: "COMPLETE", name: "SafeRent Complete", family: "ALL", sortOrder: 10, description: "Every property type and every feature in the app.", unitLimit: null, propertyTypes: null, features: ALL_FEATURES, periods: month(149_900, 1_499_900) },
 ];
 
 export const DEFAULT_ADDONS = [

@@ -1,11 +1,11 @@
 import type { BillingFreeSlot } from "@prisma/client";
-import { familyOf, type PropertyForBilling } from "../../lib/billing/entitlements";
-import { canClaim, claim, listingLive, onLeaseEnded, onLeaseStarted, onListingApproved, onPropertyDeleted, renewListing, type SlotState } from "../../lib/billing/freeSlot";
+import { coverOf } from "../../lib/billing/entitlements";
+import { claimOnCreate, listingLive, onLeaseEnded, onLeaseStarted, onListingApproved, onPropertyDeleted, renewListing, type SlotState } from "../../lib/billing/freeSlot";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
-import { propertyTypeDef } from "../../properties/catalog";
 import { billingSettings } from "./settings";
 import { billingStateOf, freeSlotOf, slotState } from "./state";
+import { typeInfo } from "./usage";
 
 /*
  * Billing side effects of property / lease events. They always run (enforcement switch or not), so the
@@ -23,7 +23,7 @@ const safe =
     }
   };
 
-function slotData(s: SlotState) {
+export function slotData(s: SlotState) {
   return { status: s.status, propertyId: s.propertyId, kind: s.kind, startedAt: s.startedAt, listingEndsAt: s.listingEndsAt, listingRenewalsUsed: s.listingRenewalsUsed, firstLeaseId: s.firstLeaseId, usedUpAt: s.usedUpAt, usedUpReason: s.usedUpReason };
 }
 
@@ -33,22 +33,23 @@ async function saveSlot(row: BillingFreeSlot, next: SlotState, guardStatus = row
 }
 
 const slotFor = (propertyId: string) => prisma.billingFreeSlot.findFirst({ where: { propertyId, status: "IN_USE" } });
-const structureOf = (typeKey: string) => (propertyTypeDef(typeKey)?.structure ?? "SINGLE_UNIT") as PropertyForBilling["structure"];
 
 /** First property of a person with no live plan for its family → it takes the free slot. */
 export const onPropertyCreated = safe("property-created", async (ownerId: string, propertyId: string, propertyTypeKey: string) => {
-  const family = familyOf(structureOf(propertyTypeKey));
+  const t = typeInfo(propertyTypeKey);
   const state = await billingStateOf(ownerId);
-  if (state.entitlements.families[family].live) return;
-  const others = state.properties.filter((p) => p.id !== propertyId && !p.archived).length;
-  if (others > 0) return;
   const { row, identityKey } = await freeSlotOf(ownerId);
-  const current = row ? slotState(row) : null;
-  if (!canClaim(current, propertyId)) return;
-  const next = claim(current, propertyId, family === "PG" ? "PG_BEDS" : "UNIT");
-  if (row && row.status === "IN_USE") return;
+  const next = claimOnCreate({
+    current: row ? slotState(row) : null,
+    propertyId,
+    kind: t.group === "PG" ? "PG_BEDS" : "UNIT",
+    coveredByPlan: !!coverOf(state.entitlements.plans, t),
+    otherProperties: state.properties.filter((p) => p.id !== propertyId && !p.archived).length,
+  });
+  if (!next) return;
   if (row && row.status === "AVAILABLE") {
     await prisma.billingFreeSlot.updateMany({ where: { id: row.id, status: "AVAILABLE" }, data: { ...slotData(next), userId: ownerId } });
+    console.info("[billing] free slot claimed", { propertyId });
     return;
   }
   // No row yet, or the last one was RESET by staff → a new slot row (history kept).
@@ -117,10 +118,9 @@ export async function refreshListingVisibility(userId: string): Promise<void> {
   const state = await billingStateOf(userId);
   const now = new Date();
   for (const p of published) {
-    const family = familyOf(structureOf(p.propertyTypeKey));
-    const fam = state.entitlements.families[family];
+    const cover = coverOf(state.entitlements.plans, typeInfo(p.propertyTypeKey));
     const isFree = state.slot?.status === "IN_USE" && state.slot.propertyId === p.id;
-    const visible = (fam.live && !!fam.features.listing) || (isFree && listingLive(state.slot!, now));
+    const visible = (!!cover && (!!cover.features.listing || state.entitlements.plans.some((x) => x.live && x.family === "ALL" && x.features.listing))) || (isFree && listingLive(state.slot!, now));
     if (visible === !p.billingHidden) continue;
     await prisma.property.update({ where: { id: p.id }, data: { billingHidden: !visible } });
   }
