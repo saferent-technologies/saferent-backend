@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_BILLING_SETTINGS as S } from "../src/lib/billing/catalog";
-import { canClaim, claim, dailyCheck, identityKeyFor, listingLive, onLeaseEnded, onLeaseStarted, onListingApproved, onPropertyDeleted, renewListing } from "../src/lib/billing/freeSlot";
+import { backfillSlot, canClaim, claim, claimOnCreate, dailyCheck, identityKeyFor, listingLive, onLeaseEnded, onLeaseStarted, onListingApproved, onPropertyDeleted, renewListing } from "../src/lib/billing/freeSlot";
 
 const now = new Date("2026-12-05T06:00:00Z");
 const day = (n: number) => new Date(now.getTime() + n * 86_400_000);
@@ -59,5 +59,40 @@ describe("free slot lifecycle", () => {
     expect(a).toBe(b);
     expect(a).toMatch(/^[0-9a-f]{64}$/);
     expect(identityKeyFor("secret", { phone: "+91 98765 43210" })).toBe(identityKeyFor("secret", { phone: "+919876543210" }));
+  });
+});
+
+describe("existing landlords (one time backfill)", () => {
+  const lease = (id: string, status: "ACTIVE" | "ENDED" | "TERMINATED", start: number, end: number | null = null) => ({ id, status, startDate: day(start), endedAt: end == null ? null : day(end) });
+  it("oldest property with no tenancy takes the slot; a live listing starts its free days now", () => {
+    expect(backfillSlot({ propertyId: "old", kind: "UNIT", leases: [], listed: false, now }, S)).toMatchObject({ status: "IN_USE", propertyId: "old", kind: "UNIT", startedAt: null, firstLeaseId: null });
+    const listed = backfillSlot({ propertyId: "old", kind: "UNIT", leases: [], listed: true, now }, S);
+    expect(listed.startedAt).toEqual(now);
+    expect(listed.listingEndsAt).toEqual(day(S.free_listing_days));
+  });
+  it("a running tenancy becomes the free tenancy", () => {
+    expect(backfillSlot({ propertyId: "old", kind: "UNIT", leases: [lease("l1", "ACTIVE", -200)], listed: true, now }, S)).toMatchObject({ status: "IN_USE", firstLeaseId: "l1" });
+  });
+  it("a tenancy that already ended means the free chance is used up", () => {
+    const s = backfillSlot({ propertyId: "old", kind: "UNIT", leases: [lease("l2", "ACTIVE", -30), lease("l1", "ENDED", -400, -40)], listed: true, now }, S);
+    expect(s).toMatchObject({ status: "USED_UP", usedUpReason: "LEASE_ENDED", firstLeaseId: "l1", propertyId: "old" });
+    expect(s.usedUpAt).toEqual(day(-40));
+    expect(backfillSlot({ propertyId: "pg", kind: "PG_BEDS", leases: [lease("l1", "TERMINATED", -100, -10)], listed: false, now }, S).status).toBe("USED_UP");
+  });
+  it("PG properties get the PG beds slot", () => {
+    expect(backfillSlot({ propertyId: "pg", kind: "PG_BEDS", leases: [], listed: false, now }, S).kind).toBe("PG_BEDS");
+  });
+});
+
+describe("first property claims the slot right away", () => {
+  it("only property, no plan → IN_USE", () => {
+    expect(claimOnCreate({ current: null, propertyId: "p1", kind: "UNIT", coveredByPlan: false, otherProperties: 0 })).toMatchObject({ status: "IN_USE", propertyId: "p1" });
+    expect(claimOnCreate({ current: { ...claim(null, "x", "UNIT"), status: "AVAILABLE", propertyId: null }, propertyId: "p1", kind: "PG_BEDS", coveredByPlan: false, otherProperties: 0 })).toMatchObject({ status: "IN_USE", kind: "PG_BEDS" });
+  });
+  it("not when a plan covers it, another property exists, or the slot is in use / used up", () => {
+    expect(claimOnCreate({ current: null, propertyId: "p1", kind: "UNIT", coveredByPlan: true, otherProperties: 0 })).toBeNull();
+    expect(claimOnCreate({ current: null, propertyId: "p2", kind: "UNIT", coveredByPlan: false, otherProperties: 1 })).toBeNull();
+    expect(claimOnCreate({ current: claim(null, "p1", "UNIT"), propertyId: "p2", kind: "UNIT", coveredByPlan: false, otherProperties: 0 })).toBeNull();
+    expect(claimOnCreate({ current: { ...claim(null, "p1", "UNIT"), status: "USED_UP" }, propertyId: "p2", kind: "UNIT", coveredByPlan: false, otherProperties: 0 })).toBeNull();
   });
 });

@@ -13,6 +13,9 @@ import { AccountError, applyReferral, billingMe, history, myReferral, plansCatal
 import { CouponFailure } from "../services/billing/couponService";
 import { renewFreeListing } from "../services/billing/hooks";
 import { renderInvoicePdf } from "../services/billing/invoices";
+import { channelOf } from "../lib/billing/channels";
+import { AppleError, appleNotification, createAppleIntent, verifyApplePurchase } from "../services/billing/apple";
+import { createGoogleIntent, GoogleError, googleAlternative, googleRtdn, verifyGooglePurchase } from "../services/billing/google";
 import { CheckoutError, createCheckout, presentOrder, verifyCheckout } from "../services/billing/orders";
 import { QuoteError, quoteFor, quoteSchema } from "../services/billing/quote";
 
@@ -70,6 +73,8 @@ export async function checkout(req: Request, res: Response): Promise<void> {
   const u = landlord(req);
   await consumeRateLimit(`billing-checkout:${u.id}`, RATE_LIMITS.BILLING_CHECKOUT.limit, RATE_LIMITS.BILLING_CHECKOUT.windowMs);
   const input = parseInput(quoteSchema, req.body);
+  // Website checkout only: apps buy through Google Play / the App Store (Android Razorpay only via /google/alternative).
+  if (input.platform && input.platform !== "web") fail("invalid-argument", REASONS.QUOTE_INVALID, "Use the store purchase in the app.", { code: "STORE_CHANNEL" });
   const key = req.get("idempotency-key")?.trim().slice(0, 64) || null;
   try {
     const out = await createCheckout(u.id, input, key);
@@ -115,13 +120,23 @@ const run = async <T>(fn: () => Promise<T>): Promise<T> => {
 
 /** GET /api/v1/billing/me — plans per family, free property, features, credits, banner. */
 export async function getMe(req: Request, res: Response): Promise<void> {
-  res.json(await billingMe(landlord(req).id));
+  const data = await billingMe(landlord(req).id);
+  // Apps call this when they come back to the foreground: a plan bought on the website must show at once.
+  noStore(res);
+  res.json(data);
+}
+
+/** Never cached by the app, a proxy or a CDN. */
+export function noStore(res: Response): void {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
 }
 
 /** GET /api/v1/billing/plans — plans and add-ons with prices (paise). */
 export async function getPlans(req: Request, res: Response): Promise<void> {
   landlord(req);
-  res.json(await plansCatalog());
+  res.json(await plansCatalog(channelOf(req.query.platform)));
 }
 
 /** GET /api/v1/billing/history?page=&pageSize= */
@@ -218,4 +233,120 @@ export async function putGstin(req: Request, res: Response): Promise<void> {
   const out = await run(() => setBillingGstin(u.id, gstin));
   res.locals.message = "GSTIN saved";
   res.json(out);
+}
+
+/* Apple In-App Purchase (iOS). Errors: 400 bad transaction, 404 order not found, 409 mismatch; never 403 / 412. */
+function appleFail(e: unknown): never {
+  if (e instanceof AppleError) {
+    if (e.status === 404) fail("not-found", REASONS.NOT_FOUND, e.message, { code: e.code });
+    if (e.status === 409) fail("already-exists", REASONS.CONFLICT, e.message, { code: e.code });
+    if (e.status === 503) fail("unavailable", REASONS.PAYMENTS_NOT_CONFIGURED, e.message, { code: e.code });
+    fail("invalid-argument", REASONS.APPLE_TRANSACTION_INVALID, e.message, { code: e.code });
+  }
+  if (e instanceof QuoteError) fail("invalid-argument", REASONS.QUOTE_INVALID, e.message, { code: e.code });
+  throw e;
+}
+
+const appleIntentSchema = z.object({ planCode: z.string().trim().min(2).max(30), periodMonths: z.coerce.number().int().min(1).max(60), productId: z.string().trim().min(3).max(150) }).strict();
+
+/** POST /api/v1/billing/apple/intent → { orderId, appAccountToken } */
+export async function appleIntent(req: Request, res: Response): Promise<void> {
+  const u = landlord(req);
+  await consumeRateLimit(`billing-checkout:${u.id}`, RATE_LIMITS.BILLING_CHECKOUT.limit, RATE_LIMITS.BILLING_CHECKOUT.windowMs);
+  const input = parseInput(appleIntentSchema, req.body);
+  try {
+    res.status(201).json(await createAppleIntent(u.id, input));
+  } catch (e) {
+    appleFail(e);
+  }
+}
+
+const appleVerifySchema = z.object({ signedTransaction: z.string().min(20).max(20_000), orderId: z.string().uuid().nullable().optional() }).strict();
+
+/** POST /api/v1/billing/apple/verify → same data as GET /billing/me */
+export async function appleVerify(req: Request, res: Response): Promise<void> {
+  const u = landlord(req);
+  const input = parseInput(appleVerifySchema, req.body);
+  try {
+    const me = await verifyApplePurchase(u.id, input);
+    res.locals.message = "Payment successful";
+    res.json(me);
+  } catch (e) {
+    appleFail(e);
+  }
+}
+
+/** POST /api/v1/billing/apple/notifications (public, signed by Apple). */
+export async function appleNotifications(req: Request, res: Response): Promise<void> {
+  const status = await appleNotification(req.body);
+  res.status(status).json({ ok: status === 200 });
+}
+
+/* Google Play Billing (Android, user choice billing). Errors: 400 invalid token, 404 order, 409 mismatch. */
+function googleFail(e: unknown): never {
+  if (e instanceof GoogleError) {
+    if (e.status === 404) fail("not-found", REASONS.NOT_FOUND, e.message, { code: e.code });
+    if (e.status === 409) fail("already-exists", REASONS.CONFLICT, e.message, { code: e.code });
+    if (e.status === 503) fail("unavailable", REASONS.PAYMENTS_NOT_CONFIGURED, e.message, { code: e.code });
+    fail("invalid-argument", REASONS.GOOGLE_PURCHASE_INVALID, e.message, { code: e.code });
+  }
+  if (e instanceof QuoteError || e instanceof CouponFailure || e instanceof CheckoutError) billingFail(e);
+  throw e;
+}
+
+const googleIntentSchema = z.object({ planCode: z.string().trim().min(2).max(30), periodMonths: z.coerce.number().int().min(1).max(60) }).strict();
+
+/** POST /api/v1/billing/google/intent → { orderId, obfuscatedAccountId, productId, basePlanId } */
+export async function googleIntent(req: Request, res: Response): Promise<void> {
+  const u = landlord(req);
+  await consumeRateLimit(`billing-checkout:${u.id}`, RATE_LIMITS.BILLING_CHECKOUT.limit, RATE_LIMITS.BILLING_CHECKOUT.windowMs);
+  const input = parseInput(googleIntentSchema, req.body);
+  try {
+    res.status(201).json(await createGoogleIntent(u.id, input));
+  } catch (e) {
+    googleFail(e);
+  }
+}
+
+const googleVerifySchema = z.object({ purchaseToken: z.string().trim().min(10).max(4000), productId: z.string().trim().min(1).max(150), orderId: z.string().uuid().nullable().optional() }).strict();
+
+/** POST /api/v1/billing/google/verify → 200 me, or 202 { pending: true } */
+export async function googleVerify(req: Request, res: Response): Promise<void> {
+  const u = landlord(req);
+  const input = parseInput(googleVerifySchema, req.body);
+  try {
+    const out = await verifyGooglePurchase(u.id, input);
+    noStore(res);
+    if ("pending" in out) {
+      res.locals.message = "Payment pending";
+      res.status(202).json(out);
+      return;
+    }
+    res.locals.message = "Payment successful";
+    res.json(out);
+  } catch (e) {
+    googleFail(e);
+  }
+}
+
+const googleAltSchema = z.object({ orderId: z.string().uuid(), externalTransactionToken: z.string().trim().min(10).max(4000), couponCode: z.string().trim().max(40).optional() }).strict();
+
+/** POST /api/v1/billing/google/alternative → same data as POST /billing/checkout (Razorpay). */
+export async function googleAlt(req: Request, res: Response): Promise<void> {
+  const u = landlord(req);
+  await consumeRateLimit(`billing-checkout:${u.id}`, RATE_LIMITS.BILLING_CHECKOUT.limit, RATE_LIMITS.BILLING_CHECKOUT.windowMs);
+  const input = parseInput(googleAltSchema, req.body);
+  try {
+    const out = await googleAlternative(u.id, input);
+    res.locals.message = out.status === "PAID" ? "Activated" : "Checkout started";
+    res.status(201).json(out);
+  } catch (e) {
+    googleFail(e);
+  }
+}
+
+/** POST /api/v1/billing/google/rtdn (Pub/Sub push, OIDC token in Authorization). */
+export async function googleRtdnHook(req: Request, res: Response): Promise<void> {
+  const status = await googleRtdn(req.get("authorization"), req.body);
+  res.status(status).json({ ok: status === 200 });
 }

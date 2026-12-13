@@ -73,3 +73,15 @@ export function staffInviteEmail(params: { link: string; name: string; roleName:
     text: `Hi ${params.name}, a SafeRent ${params.roleName} account was created for you. Set your password: ${params.link}`,
   };
 }
+
+/** Plan / free listing reminder (outside the apps, so it may ask to renew and link to the website). */
+export function planReminderEmail(params: { subject: string; text: string; link: string; name?: string | null }): RenderedEmail {
+  const message = params.text.replace(`: ${params.link}`, ".");
+  const bodyHtml = [
+    p(params.name ? `Hello ${escapeHtml(params.name)},` : "Hello,"),
+    p(escapeHtml(message)),
+    buttonHtml(params.link, "Open SafeRent billing"),
+    p("You can also renew from any browser at app.saferenttechnologies.com/billing."),
+  ].join("");
+  return { subject: params.subject, html: emailLayout({ title: params.subject, bodyHtml }), text: `${params.name ? `Hello ${params.name},\n\n` : ""}${params.text}` };
+}

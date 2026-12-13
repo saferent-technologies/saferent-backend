@@ -168,6 +168,30 @@ export interface BillingSettings {
   referral_reward_days: number;
   /** Rollout switch: false = entitlement checks are logged but never block (402) a request. */
   enforce: boolean;
+  /** Apple In-App Purchase (iOS). */
+  apple_bundle_id: string;
+  /** App Store environments whose transactions are accepted: Production and / or Sandbox. */
+  apple_environments: string[];
+  /** Apple's commission recorded as a fee: 15 (Small Business Program) or 30. */
+  apple_fee_percent: number;
+  /** Android package (Play Console). */
+  google_package_name: string;
+  /** Google Play service fee % on Play Billing; on Razorpay picked on the choice screen it is 4 points lower. */
+  google_fee_percent: number;
+  /** Pub/Sub push subscription: audience (our RTDN URL) and the push service account email. */
+  google_rtdn_audience: string;
+  google_rtdn_email: string;
+  /** Starting Android / iOS price = web price + this % (rounded to a store price). Editable per period later. */
+  android_price_uplift_percent: number;
+  ios_price_uplift_percent: number;
+  /** Prefix for suggested App Store product ids. */
+  apple_product_prefix: string;
+  /** Reminders outside the apps (website renew link). Respect user consent and quiet hours. */
+  reminder_channels: { sms: boolean; whatsapp: boolean; email: boolean };
+  /** MSG91 Flow template id per reminder type (DLT approved). Variables: plan, when, link. */
+  sms_templates: Partial<Record<"PLAN_RENEW_REMINDER" | "PLAN_GRACE" | "PLAN_EXPIRED" | "FREE_ENDING", string>>;
+  /** WhatsApp template name per reminder type (approved by Meta). Body variables: plan, when, link. */
+  whatsapp_templates: Partial<Record<"PLAN_RENEW_REMINDER" | "PLAN_GRACE" | "PLAN_EXPIRED" | "FREE_ENDING", string>>;
 }
 
 export const DEFAULT_BILLING_SETTINGS: BillingSettings = {
@@ -191,4 +215,17 @@ export const DEFAULT_BILLING_SETTINGS: BillingSettings = {
   sales_trial_limit_days: 30,
   referral_reward_days: 30,
   enforce: false,
+  apple_bundle_id: "com.saferenttechnologies.ios",
+  apple_environments: ["Production", "Sandbox"],
+  apple_fee_percent: 15,
+  google_package_name: "com.saferent.app",
+  google_fee_percent: 15,
+  google_rtdn_audience: "",
+  google_rtdn_email: "",
+  android_price_uplift_percent: 15,
+  ios_price_uplift_percent: 25,
+  apple_product_prefix: "com.saferenttechnologies.ios",
+  reminder_channels: { sms: true, whatsapp: true, email: true },
+  sms_templates: {},
+  whatsapp_templates: {},
 };

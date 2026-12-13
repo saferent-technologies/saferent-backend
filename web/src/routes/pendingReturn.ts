@@ -3,7 +3,7 @@
  * Kept for this browser tab only; only same-site customer paths are accepted.
  */
 const KEY = "saferent.returnTo";
-const SAFE = /^\/(browse|invite|referrals|dashboard)(\/[A-Za-z0-9_-]+)*$/;
+const SAFE = /^\/(browse|invite|referrals|dashboard|billing)(\/[A-Za-z0-9_-]+)*(\?[A-Za-z0-9_=&-]{0,200})?$/;
 
 export function savePendingReturn(path: string): void {
   if (!SAFE.test(path)) return;

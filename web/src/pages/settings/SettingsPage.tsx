@@ -1,3 +1,4 @@
+import { DeleteMyAccountSection } from "@/pages/public/DeleteAccountPage";
 import { usePortal } from "@/routes/portal";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { KeyRound, LogOut, Mail, Phone, Smartphone } from "lucide-react";
@@ -75,6 +76,7 @@ export function SettingsPage() {
           {tab === "phone" && <ChangePhoneSection />}
         </section>
         {forced && <SignOutLink />}
+        {!forced && !staff && <DeleteMyAccountSection />}
       </div>
     </>
   );

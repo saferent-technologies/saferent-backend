@@ -37,8 +37,30 @@ interface Settings {
   sales_trial_limit_days: number;
   referral_reward_days: number;
   enforce: boolean;
+  apple_bundle_id: string;
+  apple_environments: Array<"Production" | "Sandbox">;
+  apple_fee_percent: number;
+  apple_product_prefix: string;
+  google_package_name: string;
+  google_fee_percent: number;
+  google_rtdn_audience: string;
+  google_rtdn_email: string;
+  android_price_uplift_percent: number;
+  ios_price_uplift_percent: number;
+  reminder_channels: { sms: boolean; whatsapp: boolean; email: boolean };
+  sms_templates: Partial<Record<ReminderKey, string>>;
+  whatsapp_templates: Partial<Record<ReminderKey, string>>;
 }
-interface SettingsData { settings: Settings; razorpay: { source: "PORTAL" | "ENV" | null; keyIdMasked: string | null; mode: "TEST" | "LIVE" | null; secretSet: boolean; webhookSecretSet: boolean; webhookUrl: string } }
+type ReminderKey = "PLAN_RENEW_REMINDER" | "PLAN_GRACE" | "PLAN_EXPIRED" | "FREE_ENDING";
+const REMINDER_KEYS: Array<[ReminderKey, string]> = [
+  ["PLAN_RENEW_REMINDER", "Plan ends soon (15, 7, 1 days and end day)"],
+  ["PLAN_GRACE", "Plan ended, in grace"],
+  ["PLAN_EXPIRED", "Plan expired"],
+  ["FREE_ENDING", "Free listing ends soon"],
+];
+interface AppleInfo { issuerId: string | null; keyId: string | null; privateKeySet: boolean; rootCertificates: Array<{ subject: string; validTo: string; fingerprint: string }>; notificationsUrl: string }
+interface GoogleInfo { serviceAccount: { email: string; source: "PORTAL" | "ENV" } | null; rtdnUrl: string }
+interface SettingsData { google: GoogleInfo; apple: AppleInfo; settings: Settings; razorpay: { source: "PORTAL" | "ENV" | null; keyIdMasked: string | null; mode: "TEST" | "LIVE" | null; secretSet: boolean; webhookSecretSet: boolean; webhookUrl: string } }
 
 const NUMBER_FIELDS: Array<[keyof Settings, string]> = [
   ["gst_percent", "GST %"],
@@ -52,6 +74,8 @@ const NUMBER_FIELDS: Array<[keyof Settings, string]> = [
   ["support_extend_limit_days", "Support can extend up to (days)"],
   ["sales_trial_limit_days", "Sales trials up to (days)"],
   ["referral_reward_days", "Referral reward (days)"],
+  ["android_price_uplift_percent", "New plans: Android price = web + %"],
+  ["ios_price_uplift_percent", "New plans: iPhone price = web + %"],
 ];
 const TEXT_FIELDS: Array<[keyof Settings, string]> = [
   ["company_name", "Company name (on invoices)"],
@@ -98,6 +122,9 @@ export function SettingsTab() {
         </div>
       </section>
       <RazorpayCard data={data.razorpay} manage={manage} onDone={async (m) => { setMsg(m); await reload(); }} />
+      <GoogleCard data={data.google} settings={s} manage={manage} onDone={async (m) => { setMsg(m); await reload(); }} />
+      <AppleCard data={data.apple} settings={s} manage={manage} onDone={async (m) => { setMsg(m); await reload(); }} />
+      <OutsideRemindersCard settings={s} manage={manage} onDone={async (m) => { setMsg(m); await reload(); }} />
       <SettingsForm settings={s} manage={manage} onDone={async (m) => { setMsg(m); await reload(); }} />
       {manage && <ReconcileCard />}
       {dialog}
@@ -141,6 +168,166 @@ function RazorpayCard({ data, manage, onDone }: { data: SettingsData["razorpay"]
         </div>
       )}
       {dialog}
+    </section>
+  );
+}
+
+/** Android: Google Play Billing with user choice billing (package, fee, RTDN, service account key). */
+function GoogleCard({ data, settings, manage, onDone }: { data: GoogleInfo; settings: Settings; manage: boolean; onDone: (m: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ pkg: settings.google_package_name, fee: String(settings.google_fee_percent), aud: settings.google_rtdn_audience, email: settings.google_rtdn_email, key: "", reason: "" });
+  const s = useSubmit();
+  const save = () =>
+    s.submit(async () => {
+      await request("/admin/billing/settings", { method: "PUT", body: { google_package_name: f.pkg.trim(), google_fee_percent: Number(f.fee), google_rtdn_audience: f.aud.trim(), google_rtdn_email: f.email.trim(), reason: f.reason } });
+      if (f.key.trim()) await request("/admin/billing/settings/google", { method: "PUT", body: { serviceAccountJson: f.key.trim(), reason: f.reason } });
+      setOpen(false);
+      setF((x) => ({ ...x, key: "", reason: "" }));
+      await onDone("Google Play settings saved.");
+    });
+  return (
+    <section className="card p-5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="font-semibold">Google Play (Android purchases)</h2>
+          <p className="text-sm text-muted">
+            Package <code className="text-xs">{settings.google_package_name}</code> · Play fee {settings.google_fee_percent}% (Razorpay on the choice screen {Math.max(0, settings.google_fee_percent - 4)}%). RTDN push URL:{" "}
+            <code className="text-xs">{`<your API address>${data.rtdnUrl}`}</code>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={data.serviceAccount ? "success" : "danger"}>{data.serviceAccount ? `Key: ${data.serviceAccount.email} (${data.serviceAccount.source === "PORTAL" ? "portal" : ".env"})` : "Service account missing"}</Badge>
+          <Badge tone={settings.google_rtdn_audience && settings.google_rtdn_email ? "success" : "warning"}>RTDN {settings.google_rtdn_audience && settings.google_rtdn_email ? "set" : "not set"}</Badge>
+          {manage && <Button size="sm" variant="secondary" onClick={() => setOpen((x) => !x)}>{open ? "Close" : "Change"}</Button>}
+        </div>
+      </div>
+      {!data.serviceAccount && <Alert kind="warning" className="mt-3">Android purchases can't be checked or acknowledged until the service account key is added. Unacknowledged purchases are refunded by Google after 3 days.</Alert>}
+      {open && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {s.error && <Alert kind="error" className="sm:col-span-2">{s.error}</Alert>}
+          <Input label="Android package name" value={f.pkg} onChange={(e) => setF((x) => ({ ...x, pkg: e.target.value }))} />
+          <Input label="Play service fee %" type="number" min={0} max={30} value={f.fee} onChange={(e) => setF((x) => ({ ...x, fee: e.target.value }))} hint="15 for subscriptions. Razorpay on the choice screen is 4 points lower." />
+          <Input label="RTDN audience (the https push URL)" value={f.aud} onChange={(e) => setF((x) => ({ ...x, aud: e.target.value }))} hint="Same as the audience set on the Pub/Sub push subscription." />
+          <Input label="Push service account email" value={f.email} onChange={(e) => setF((x) => ({ ...x, email: e.target.value }))} />
+          <label className="sm:col-span-2 text-sm">
+            <span className="mb-1 block font-medium">Service account key (JSON){data.serviceAccount ? ", leave empty to keep" : ""}</span>
+            <textarea className="input min-h-24 w-full font-mono text-xs" value={f.key} onChange={(e) => setF((x) => ({ ...x, key: e.target.value }))} autoComplete="off" spellCheck={false} />
+          </label>
+          <Input className="sm:col-span-2" label="Reason (saved in the audit log)" value={f.reason} onChange={(e) => setF((x) => ({ ...x, reason: e.target.value }))} />
+          <p className="text-xs text-muted sm:col-span-2">The key is encrypted on the server and never shown again.</p>
+          <div className="sm:col-span-2">
+            <Button loading={s.busy} disabled={f.reason.trim().length < 5 || !f.pkg.trim()} onClick={() => void save()}>Save</Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** iPhone purchases (Apple In App Purchase): bundle, environments, Apple fee and the App Store Connect key. */
+function AppleCard({ data, settings, manage, onDone }: { data: AppleInfo; settings: Settings; manage: boolean; onDone: (m: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ bundle: settings.apple_bundle_id, envs: settings.apple_environments, fee: String(settings.apple_fee_percent), issuerId: "", keyId: "", privateKey: "", reason: "" });
+  const s = useSubmit();
+  const save = () =>
+    s.submit(async () => {
+      await request("/admin/billing/settings", { method: "PUT", body: { apple_bundle_id: f.bundle.trim(), apple_environments: f.envs, apple_fee_percent: Number(f.fee), reason: f.reason } });
+      if (f.issuerId || f.keyId || f.privateKey) {
+        await request("/admin/billing/settings/apple", { method: "PUT", body: { ...(f.issuerId ? { issuerId: f.issuerId.trim() } : {}), ...(f.keyId ? { keyId: f.keyId.trim() } : {}), ...(f.privateKey ? { privateKey: f.privateKey.trim() } : {}), reason: f.reason } });
+      }
+      setOpen(false);
+      setF((x) => ({ ...x, privateKey: "", reason: "" }));
+      await onDone("App Store settings saved.");
+    });
+  const toggleEnv = (e: "Production" | "Sandbox") => setF((x) => ({ ...x, envs: x.envs.includes(e) ? x.envs.filter((y) => y !== e) : [...x.envs, e] }));
+  const roots = data.rootCertificates.length > 0;
+  return (
+    <section className="card p-5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="font-semibold">App Store (iPhone purchases)</h2>
+          <p className="text-sm text-muted">
+            Bundle <code className="text-xs">{settings.apple_bundle_id}</code> · {settings.apple_environments.join(" and ")} · Apple fee {settings.apple_fee_percent}%. Server notifications URL: <code className="text-xs">{`<your API address>${data.notificationsUrl}`}</code>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={roots ? "success" : "danger"}>{roots ? "Apple root certificate installed" : "Apple root certificate missing"}</Badge>
+          <Badge tone={data.privateKeySet ? "success" : "warning"}>API key {data.privateKeySet ? "set" : "not set"}</Badge>
+          {manage && <Button size="sm" variant="secondary" onClick={() => setOpen((x) => !x)}>{open ? "Close" : "Change"}</Button>}
+        </div>
+      </div>
+      {!roots && <Alert kind="warning" className="mt-3">iPhone purchases can't be verified until AppleRootCA-G3.cer is placed in server/assets/apple on the server.</Alert>}
+      {roots && <p className="mt-2 text-xs text-muted">{data.rootCertificates.map((c) => `Root valid until ${c.validTo}`).join(" · ")}</p>}
+      {open && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {s.error && <Alert kind="error" className="sm:col-span-2">{s.error}</Alert>}
+          <Input label="Bundle id" value={f.bundle} onChange={(e) => setF((x) => ({ ...x, bundle: e.target.value }))} />
+          <Input label="Apple fee %" type="number" min={0} max={50} value={f.fee} onChange={(e) => setF((x) => ({ ...x, fee: e.target.value }))} hint="15 with the Small Business Program, otherwise 30." />
+          <div className="sm:col-span-2 flex flex-wrap gap-4 text-sm">
+            <span className="text-muted">Accept purchases from:</span>
+            {(["Production", "Sandbox"] as const).map((e) => (
+              <label key={e} className="flex items-center gap-2"><input type="checkbox" checked={f.envs.includes(e)} onChange={() => toggleEnv(e)} />{e === "Sandbox" ? "Sandbox (test)" : "Production"}</label>
+            ))}
+          </div>
+          <Input label={`Issuer id ${data.issuerId ? "(set, leave empty to keep)" : ""}`} value={f.issuerId} onChange={(e) => setF((x) => ({ ...x, issuerId: e.target.value }))} autoComplete="off" />
+          <Input label={`Key id ${data.keyId ? `(now ${data.keyId})` : ""}`} value={f.keyId} onChange={(e) => setF((x) => ({ ...x, keyId: e.target.value }))} autoComplete="off" />
+          <label className="sm:col-span-2 text-sm">
+            <span className="mb-1 block font-medium">Private key (.p8 contents){data.privateKeySet ? ", leave empty to keep" : ""}</span>
+            <textarea className="input min-h-24 w-full font-mono text-xs" value={f.privateKey} onChange={(e) => setF((x) => ({ ...x, privateKey: e.target.value }))} autoComplete="off" spellCheck={false} />
+          </label>
+          <Input className="sm:col-span-2" label="Reason (saved in the audit log)" value={f.reason} onChange={(e) => setF((x) => ({ ...x, reason: e.target.value }))} />
+          <p className="text-xs text-muted sm:col-span-2">The private key is encrypted on the server and never shown again.</p>
+          <div className="sm:col-span-2">
+            <Button loading={s.busy} disabled={f.reason.trim().length < 5 || f.envs.length === 0 || !f.bundle.trim()} onClick={() => void save()}>Save</Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** SMS / WhatsApp / email reminders with the website renew link (outside the apps). */
+function OutsideRemindersCard({ settings, manage, onDone }: { settings: Settings; manage: boolean; onDone: (m: string) => Promise<void> }) {
+  const [ch, setCh] = useState(settings.reminder_channels ?? { sms: true, whatsapp: true, email: true });
+  const [sms, setSms] = useState<Partial<Record<ReminderKey, string>>>(settings.sms_templates ?? {});
+  const [wa, setWa] = useState<Partial<Record<ReminderKey, string>>>(settings.whatsapp_templates ?? {});
+  const [reason, setReason] = useState("");
+  const s = useSubmit();
+  const save = () =>
+    s.submit(async () => {
+      await request("/admin/billing/settings", { method: "PUT", body: { reminder_channels: ch, sms_templates: sms, whatsapp_templates: wa, reason } });
+      setReason("");
+      await onDone("Reminder settings saved.");
+    });
+  return (
+    <section className="card p-5">
+      <h2 className="font-semibold">Reminders outside the app</h2>
+      <p className="mb-3 text-sm text-muted">
+        On the same days as the app reminders, landlords also get an SMS or WhatsApp message and an email with the website renew link
+        (app.saferenttechnologies.com/billing/renew?plan=CODE). Sent between 10 AM and 8 PM. WhatsApp only to landlords who allowed it; email only to verified addresses.
+        Template variables, in order: plan name, when (for example "in 7 days" or a date), link.
+      </p>
+      {s.error && <Alert kind="error" className="mb-3">{s.error}</Alert>}
+      <div className="mb-3 flex flex-wrap gap-4 text-sm">
+        {(["whatsapp", "sms", "email"] as const).map((k) => (
+          <label key={k} className="flex items-center gap-2"><input type="checkbox" disabled={!manage} checked={ch[k]} onChange={(e) => setCh((x) => ({ ...x, [k]: e.target.checked }))} />{k === "sms" ? "SMS (when WhatsApp isn't sent)" : k === "whatsapp" ? "WhatsApp" : "Email"}</label>
+        ))}
+      </div>
+      <div className="space-y-3">
+        {REMINDER_KEYS.map(([k, label]) => (
+          <div key={k} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr] sm:items-end">
+            <p className="text-sm font-medium">{label}</p>
+            <Input label="MSG91 template id" value={sms[k] ?? ""} disabled={!manage} onChange={(e) => setSms((x) => ({ ...x, [k]: e.target.value.trim() }))} />
+            <Input label="WhatsApp template name" value={wa[k] ?? ""} disabled={!manage} onChange={(e) => setWa((x) => ({ ...x, [k]: e.target.value.trim() }))} />
+          </div>
+        ))}
+      </div>
+      {manage && (
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
+          <Input className="flex-1" label="Reason (saved in the audit log)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Button loading={s.busy} disabled={reason.trim().length < 5} onClick={() => void save()}>Save</Button>
+        </div>
+      )}
     </section>
   );
 }

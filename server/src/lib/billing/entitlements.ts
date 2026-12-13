@@ -1,3 +1,4 @@
+import { effectiveStatus, liveStatus } from "./allowances";
 import { BOOLEAN_FEATURES, FREE_FEATURES, GROUP_LABELS, NUMBER_FEATURES, type BooleanFeature, type Family, type FeatureMap, type NumberFeature, type PropertyGroup } from "./catalog";
 import { freeCapacity, type SlotState } from "./freeSlot";
 
@@ -41,6 +42,10 @@ export interface SubscriptionState {
   /** Property type keys covered. NULL = every type of the group (ALL: every type). */
   propertyTypes: string[] | null;
   features: FeatureMap;
+  /** Dates: an ACTIVE plan past its end date is treated as ended even before the job runs. */
+  endsAt?: Date | null;
+  graceEndsAt?: Date | null;
+  cancelAtPeriodEnd?: boolean;
 }
 
 /** Active plans for suggestions (cheapest fitting plan first). */
@@ -53,7 +58,7 @@ export interface PlanOffer {
   unitLimit: number | null;
 }
 
-export const isLive = (s: Pick<SubscriptionState, "status"> | undefined | null) => !!s && (s.status === "ACTIVE" || s.status === "GRACE");
+export const isLive = (s: Pick<SubscriptionState, "status" | "endsAt" | "graceEndsAt" | "cancelAtPeriodEnd"> | undefined | null, now = new Date()) => !!s && liveStatus(effectiveStatus(s, now));
 
 export function coversType(s: Pick<SubscriptionState, "family" | "propertyTypes">, target: { typeKey: string; group: PropertyGroup }): boolean {
   if (s.family !== "ALL" && s.family !== target.group) return false;
@@ -87,7 +92,7 @@ export function entitlementsOf(subs: SubscriptionState[], free: SlotState | null
   const allowances = Object.fromEntries(NUMBER_FEATURES.map((k) => [k, 0])) as Record<NumberFeature, number>;
   const freeLive = free?.status === "IN_USE";
   if (freeLive) for (const k of BOOLEAN_FEATURES) if (FREE_FEATURES[k]) features[k] = true;
-  const plans: PlanUsage[] = subs.map((s) => ({ ...s, live: isLive(s), unitsUsed: 0, occupied: 0 }));
+  const plans: PlanUsage[] = subs.map((s) => ({ ...s, status: effectiveStatus(s), live: isLive(s), unitsUsed: 0, occupied: 0 }));
   for (const p of plans) {
     if (!p.live) continue;
     for (const k of BOOLEAN_FEATURES) if (p.features[k]) features[k] = true;
@@ -150,13 +155,13 @@ export function checkFeature(e: Entitlements, feature: BooleanFeature, target: T
     // Complete may cover it even when the group plan doesn't have the feature.
     const all = e.plans.find((p) => p.live && p.family === "ALL" && coversType(p, target) && p.features[feature]);
     if (all) return null;
-    return { reason: "FEATURE", feature, suggestedPlan: suggestPlan(e.offers, target, feature, { family: cover.family, sortOrder: e.offers.find((o) => o.code === cover.planCode)?.sortOrder ?? 0 }), message: "Upgrade your plan to use this feature." };
+    return { reason: "FEATURE", feature, suggestedPlan: suggestPlan(e.offers, target, feature, { family: cover.family, sortOrder: e.offers.find((o) => o.code === cover.planCode)?.sortOrder ?? 0 }), message: "This feature isn't included in your current plan. Upgrade to use it." };
   }
   const lapsed = lapsedCover(e, target);
   if (lapsed) return { reason: "EXPIRED", feature, suggestedPlan: lapsed.planCode, message: "Your plan has expired. Renew it to continue." };
   if (opts.freeCovered === false && e.free.propertyId) return { reason: "FREE_USED_UP", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: "Your free plan covers your first property and its first tenancy. Choose a plan to continue." };
-  if (e.plans.some((p) => p.live)) return { reason: "TYPE_NOT_COVERED", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: `Your plan doesn't cover ${typeWord(target)}. Choose a plan for it, or SafeRent Complete.` };
-  return { reason: "FEATURE", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: "Choose a plan to use this feature." };
+  if (e.plans.some((p) => p.live)) return { reason: "TYPE_NOT_COVERED", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: `Your current plan doesn't cover ${typeWord(target)}. Choose a plan for it, or SafeRent Complete.` };
+  return { reason: "FEATURE", feature, suggestedPlan: suggestPlan(e.offers, target, feature), message: "This feature isn't included in the free plan. Choose a plan to use it." };
 }
 
 /**
@@ -168,7 +173,7 @@ export function checkUnitSlot(e: Entitlements, target: Target, adding: number, o
   const cover = coverOf(e.plans, target);
   if (cover) {
     if (cover.unitLimit != null && cover.unitsUsed + adding > cover.unitLimit) {
-      return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(e.offers.filter((o) => o.unitLimit == null || o.unitLimit >= cover.unitsUsed + adding), target, undefined, { family: cover.family, sortOrder: e.offers.find((o) => o.code === cover.planCode)?.sortOrder ?? 0 }), message: `Your plan covers up to ${cover.unitLimit} ${word}. Upgrade to add more.` };
+      return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(e.offers.filter((o) => o.unitLimit == null || o.unitLimit >= cover.unitsUsed + adding), target, undefined, { family: cover.family, sortOrder: e.offers.find((o) => o.code === cover.planCode)?.sortOrder ?? 0 }), message: `You have reached the ${cover.unitLimit} ${cover.unitLimit === 1 ? word.replace(/s$/, "") : word} limit of your plan. Upgrade to add more.` };
     }
     return null;
   }
@@ -176,10 +181,10 @@ export function checkUnitSlot(e: Entitlements, target: Target, adding: number, o
   if (opts.freeClaimable && !anyUsed) {
     const cap = opts.freeKind ? freeCapacity(opts.freeKind, { free_pg_beds: opts.freeBedsLimit ?? 10 }) : 1;
     if (adding <= cap) return null;
-    return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(e.offers, target), message: target.group === "PG" ? `The free plan covers up to ${cap} beds. Choose a plan to add more.` : "The free plan covers one unit. Choose a plan to add more." };
+    return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(e.offers, target), message: target.group === "PG" ? `You have reached the ${cap} bed limit of the free plan. Choose a plan to add more.` : "You have reached the 1 unit limit of the free plan. Choose a plan to add more." };
   }
   const lapsed = lapsedCover(e, target);
   if (lapsed) return { reason: "EXPIRED", suggestedPlan: lapsed.planCode, message: "Your plan has expired. Renew it to continue." };
-  if (e.plans.some((p) => p.live)) return { reason: "TYPE_NOT_COVERED", suggestedPlan: suggestPlan(e.offers, target), message: `Your plan doesn't cover ${typeWord(target)}. Choose a plan for it, or SafeRent Complete.` };
-  return { reason: "FREE_USED_UP", suggestedPlan: suggestPlan(e.offers, target), message: "Your free property is already used. Choose a plan to add more." };
+  if (e.plans.some((p) => p.live)) return { reason: "TYPE_NOT_COVERED", suggestedPlan: suggestPlan(e.offers, target), message: `Your current plan doesn't cover ${typeWord(target)}. Choose a plan for it, or SafeRent Complete.` };
+  return { reason: "FREE_USED_UP", suggestedPlan: suggestPlan(e.offers, target), message: "Your free plan covers one property, and it is already in use. Choose a plan to add more." };
 }

@@ -6,9 +6,13 @@ import { daysBetween, extendEnd, graceEnd, istDate, periodEnd } from "../../lib/
 import { listingLive } from "../../lib/billing/freeSlot";
 import { prisma } from "../../lib/prisma";
 import { CouponFailure, resolveCoupon } from "./couponService";
+import { inAppSalesOn, offeredPeriods, type OfferedPeriod } from "./storeProducts";
+import type { Channel } from "../../lib/billing/channels";
+import { bannerText, groupLabelOf } from "../../lib/billing/texts";
 import { refreshListingVisibility } from "./hooks";
 import { billingSettings } from "./settings";
 import { planPrice } from "../../lib/billing/pricing";
+import { effectiveStatus, liveStatus, splitBalances } from "../../lib/billing/allowances";
 import { activeVersion, billingStateOf, num, planWithVersion, unitsCoveredBy, versionPeriods, versionTypes, type VersionRow } from "./state";
 
 /*
@@ -30,7 +34,8 @@ const featureList = (f: FeatureMap) => [
   ...NUMBER_FEATURES.map((k) => ({ key: k, label: FEATURE_LABELS[k], value: Number(f[k] ?? 0) })),
 ];
 
-export function presentVersion(v: VersionRow) {
+export function presentVersion(v: VersionRow, offered?: OfferedPeriod[], channel: Channel = "WEB") {
+  const periods = offered ?? versionPeriods(v).map((p) => ({ ...p, savePercent: planPrice({ periods: versionPeriods(v) }, p.months).savePercent, store: null }));
   return {
     code: v.plan.code,
     name: v.plan.name,
@@ -43,22 +48,34 @@ export function presentVersion(v: VersionRow) {
     unitLabel: v.plan.family === "PG" ? "beds" : "units",
     /** null = every type of the group (Complete: every type). */
     propertyTypes: typesWithLabels(versionTypes(v)),
-    periods: versionPeriods(v).map((p) => ({ ...p, savePercent: planPrice({ periods: versionPeriods(v) }, p.months).savePercent })),
+    periods: periods.map((p) => ({
+      months: p.months,
+      pricePaise: p.pricePaise,
+      savePercent: p.savePercent,
+      ...(p.store && channel === "ANDROID" ? { googleProductId: p.store.productId, googleBasePlanId: p.store.basePlanId } : {}),
+      ...(p.store && channel === "IOS" ? { appleProductId: p.store.productId } : {}),
+    })),
     features: featureList(v.features as FeatureMap),
   };
 }
 
 export const typesWithLabels = (t: string[] | null) => (t ? t.map((key) => ({ key, label: propertyTypeDef(key)?.label ?? key })) : null);
 
-/** GET /billing/plans */
-export async function plansCatalog() {
+/** GET /billing/plans?platform=android|ios|web: plans, periods and prices of that channel only. */
+export async function plansCatalog(channel: Channel = "WEB") {
   const plans = await prisma.billingPlan.findMany({ where: { isActive: true }, orderBy: [{ family: "asc" }, { sortOrder: "asc" }] });
   const versions = (await Promise.all(plans.map((p) => activeVersion(p.id)))).filter((v): v is VersionRow => !!v);
   const addons = await prisma.billingAddon.findMany({ where: { isActive: true }, orderBy: { pricePaise: "asc" } });
   const s = await billingSettings();
+  const now = new Date();
+  const offered = await Promise.all(versions.map(async (v) => ({ v, periods: await offeredPeriods(v, channel, now) })));
   return {
-    plans: versions.map(presentVersion),
-    addons: addons.map((a) => ({ code: a.code, name: a.name, pricePaise: num(a.pricePaise), meta: a.meta ?? null })),
+    channel,
+    /** false: the in app kill switch is off (App configuration > Payments); show plans without Pay. */
+    sellable: await inAppSalesOn(channel),
+    plans: offered.filter((o) => o.periods.length > 0).map((o) => presentVersion(o.v, o.periods, channel)),
+    // Add-ons have no store products: sold on the website only.
+    addons: (channel === "WEB" ? addons : []).map((a) => ({ code: a.code, name: a.name, pricePaise: num(a.pricePaise), meta: a.meta ?? null })),
     free: { pgBeds: s.free_pg_beds, pgMonths: s.free_pg_months, listingDays: s.free_listing_days, listingRenewals: s.free_listing_renewals, features: featureList({ listing: true, lease_rent_tracking: true }) },
     gstPercent: s.gst_percent,
   };
@@ -69,17 +86,20 @@ export async function billingMe(userId: string, now = new Date()) {
   const s = await billingSettings();
   const state = await billingStateOf(userId);
   const today = istDate(now);
-  const balances = await prisma.billingAddonBalance.groupBy({ by: ["addonCode"], where: { userId, quantity: { gt: 0 }, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }, _sum: { quantity: true } });
+  const balanceRows = await prisma.billingAddonBalance.findMany({ where: { userId }, select: { id: true, addonCode: true, quantity: true, source: true, sourceRef: true, expiresAt: true } });
+  const liveSubIds = new Set(state.subs.filter((x) => liveStatus(effectiveStatus(x, now))).map((x) => x.id));
   const lp = await prisma.landlordProfile.findUnique({ where: { userId }, select: { billingGstin: true } });
   const plans = state.subs.map((sub) => {
     const u = state.entitlements.plans.find((p) => p.planCode === sub.version.plan.code && p.family === sub.family);
+    // Ended (cancelled, or expired after grace) → live false, daysLeft 0, nothing included.
+    const status = effectiveStatus(sub, now);
     return {
       family: sub.family,
       groupLabel: GROUP_LABELS[sub.family as Family] ?? sub.family,
       plan: { code: sub.version.plan.code, name: sub.version.plan.name },
       propertyTypes: typesWithLabels(versionTypes(sub.version)),
-      status: sub.status,
-      live: !!u?.live,
+      status,
+      live: liveStatus(status) && !!u?.live,
       unitLimit: sub.version.unitLimit,
       unitsUsed: u?.unitsUsed ?? 0,
       occupied: u?.occupied ?? 0,
@@ -87,7 +107,10 @@ export async function billingMe(userId: string, now = new Date()) {
       startsAt: sub.startsAt,
       endsAt: sub.endsAt,
       graceEndsAt: sub.graceEndsAt,
-      daysLeft: sub.status === "ACTIVE" ? Math.max(0, daysBetween(today, istDate(sub.endsAt))) : null,
+      /** Days to the end date while ACTIVE; 0 once the plan has ended (GRACE / EXPIRED / CANCELLED). */
+      daysLeft: status === "ACTIVE" ? Math.max(0, daysBetween(today, istDate(sub.endsAt))) : 0,
+      /** Days left in grace (features still on), only while GRACE. */
+      graceDaysLeft: status === "GRACE" ? Math.max(0, daysBetween(today, istDate(sub.graceEndsAt))) : null,
       autoRenew: sub.autoRenew,
       cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
       scheduledChange: sub.scheduledChange ?? null,
@@ -119,12 +142,13 @@ export async function billingMe(userId: string, now = new Date()) {
   const grace = plans.find((f) => f.status === "GRACE");
   const expiring = plans.find((f) => f.status === "ACTIVE" && f.daysLeft != null && f.daysLeft <= 7 && !f.cancelAtPeriodEnd);
   const expired = plans.find((f) => f.status === "EXPIRED" && !plans.some((x) => x.live && (x.family === f.family || x.family === "ALL")));
+  // Status only: the apps don't sell plans, so no "renew / buy" wording here (see lib/billing/texts.ts).
   const banner = grace
-    ? { type: "GRACE", family: grace.family, message: "Your plan has ended. Renew now to keep your paid features." }
+    ? { type: "GRACE", family: grace.family, message: bannerText("GRACE", { groupLabel: groupLabelOf(grace.family), graceEndsAt: grace.graceEndsAt }) }
     : expiring
-      ? { type: "EXPIRING", family: expiring.family, message: expiring.daysLeft === 0 ? "Your plan ends today." : `Your plan ends in ${expiring.daysLeft} day${expiring.daysLeft === 1 ? "" : "s"}.` }
+      ? { type: "EXPIRING", family: expiring.family, message: bannerText("EXPIRING", { groupLabel: groupLabelOf(expiring.family), daysLeft: expiring.daysLeft ?? 0 }) }
       : expired
-        ? { type: "EXPIRED", family: expired.family, message: "Your plan has expired. Renew to turn paid features back on." }
+        ? { type: "EXPIRED", family: expired.family, message: bannerText("EXPIRED", { groupLabel: groupLabelOf(expired.family) }) }
         : null;
   return {
     enforcement: s.enforce,
@@ -133,7 +157,8 @@ export async function billingMe(userId: string, now = new Date()) {
     free,
     features: state.entitlements.features,
     allowances: state.entitlements.allowances,
-    balances: balances.map((b) => ({ addonCode: b.addonCode, quantity: b._sum.quantity ?? 0 })),
+    /** ADDON = bought separately (stays); PLAN = included in a plan, only while it is live (0 once it ends). */
+    balances: splitBalances(balanceRows, liveSubIds, now),
     billingGstin: lp?.billingGstin ?? null,
     banner,
   };

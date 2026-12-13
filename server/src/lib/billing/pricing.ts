@@ -116,3 +116,13 @@ export function rupees(paise: number): string {
   const r = paise / 100;
   return `₹${r.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(r) ? 0 : 2, maximumFractionDigits: 2 })}`;
 }
+
+/**
+ * Store upgrade (Play / App Store sell fixed prices, no proration): the new plan starts now at its full
+ * store price, and the unused value of the current period becomes extra days on the new plan.
+ */
+export function storeUpgradeCreditDays(i: { paidTaxablePaise: number; remainingDays: number; periodDays: number; newPricePaise: number; newPeriodDays: number }): number {
+  if (i.periodDays <= 0 || i.remainingDays <= 0 || i.newPricePaise <= 0 || i.newPeriodDays <= 0) return 0;
+  const unused = (i.paidTaxablePaise * Math.min(i.remainingDays, i.periodDays)) / i.periodDays;
+  return Math.max(0, Math.floor(unused / (i.newPricePaise / i.newPeriodDays)));
+}

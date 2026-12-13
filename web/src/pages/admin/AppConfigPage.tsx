@@ -193,6 +193,8 @@ const SECTIONS: Section[] = [
       { path: "convenienceFee.type", label: "Convenience fee", kind: "select", options: [{ value: "NONE", label: "None" }, { value: "PERCENT", label: "Percentage" }, { value: "FLAT", label: "Flat amount (₹)" }] },
       { path: "convenienceFee.value", label: "Fee value (% or ₹)", kind: "number", min: 0, max: 500 },
       { path: "convenienceFee.maxAmount", label: "Fee cap (₹, optional)", kind: "number", min: 0, max: 5000 },
+      { path: "inAppPlans.android", label: "Sell plans in the Android app (Google Play)", kind: "toggle", hint: "Kill switch. Off hides plan prices and Pay in the Android app. Keep on once Google Play Billing (user choice billing) is set up." },
+      { path: "inAppPlans.ios", label: "Sell plans in the iPhone app (App Store)", kind: "toggle", hint: "Kill switch. Off hides plan prices and Pay in the iPhone app. Keep on once Apple In-App Purchase is set up." },
     ],
   },
   {

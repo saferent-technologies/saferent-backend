@@ -29,7 +29,7 @@ const ERROR_CODES: Record<number, string> = {
 };
 
 /** Reasons returned as the errorCode itself (billing). */
-const PASS_THROUGH = new Set(["PLAN_REQUIRED", "COUPON_INVALID", "QUOTE_INVALID", "PAYMENT_FAILED", "PAYMENT_PENDING", "PAYMENT_NOT_VERIFIED", "REFUND_NOT_ALLOWED", "PAYMENTS_NOT_CONFIGURED"]);
+const PASS_THROUGH = new Set(["PLAN_REQUIRED", "COUPON_INVALID", "QUOTE_INVALID", "PAYMENT_FAILED", "PAYMENT_PENDING", "PAYMENT_NOT_VERIFIED", "REFUND_NOT_ALLOWED", "PAYMENTS_NOT_CONFIGURED", "APPLE_TRANSACTION_INVALID", "ACCOUNT_DELETION_BLOCKED", "GOOGLE_PURCHASE_INVALID"]);
 
 /** Stable machine-readable error code for the v1 envelope (pure — unit tested). */
 export function errorCodeFor(status: number, reason?: string): string {

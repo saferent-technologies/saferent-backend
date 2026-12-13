@@ -25,9 +25,17 @@ interface Version {
   effectiveFrom: string;
   subscribers: number;
 }
-interface Plan { code: string; name: string; family: string; description: string | null; isActive: boolean; sortOrder: number; subscribers: number; current: Version | null; upcoming: Version | null; versions: Version[] }
+interface ChannelPrice { pricePaise: number | null; active: boolean; savePercent: number | null; upcoming: { pricePaise: number; active: boolean; effectiveFrom: string } | null }
+interface PeriodChannels {
+  months: number;
+  webPricePaise: number;
+  web: ChannelPrice;
+  android: ChannelPrice & { productId: string | null; basePlanId: string | null; storeActive: boolean };
+  ios: ChannelPrice & { productId: string | null; storeActive: boolean };
+}
+interface Plan { code: string; name: string; family: string; description: string | null; isActive: boolean; sortOrder: number; subscribers: number; channels: PeriodChannels[]; current: Version | null; upcoming: Version | null; versions: Version[] }
 interface Addon { code: string; name: string; pricePaise: number; isActive: boolean }
-interface PlansData { plans: Plan[]; addons: Addon[]; featureKeys: { boolean: string[]; number: string[] }; groups: Array<{ key: string; label: string }>; propertyTypes: Array<{ key: string; label: string; group: string }> }
+interface PlansData { appleProductPrefix: string; gstPercent: number; plans: Plan[]; addons: Addon[]; featureKeys: { boolean: string[]; number: string[] }; groups: Array<{ key: string; label: string }>; propertyTypes: Array<{ key: string; label: string; group: string }> }
 
 export const periodLabel = (m: number) => (m === 1 ? "Monthly" : m === 12 ? "Yearly" : m % 12 === 0 ? `${m / 12} years` : `${m} months`);
 const per = (m: number) => (m === 1 ? "month" : m === 12 ? "year" : periodLabel(m).toLowerCase());
@@ -37,6 +45,7 @@ export function PlansTab() {
   const { data, loading, error, reload } = useQuery(() => request<PlansData>("/admin/billing/plans"), []);
   const [edit, setEdit] = useState<Plan | "new" | null>(null);
   const [addon, setAddon] = useState<Addon | null>(null);
+  const [store, setStore] = useState<Plan | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   if (error) return <Alert kind="error">{error}</Alert>;
   if (loading || !data) return <div className="card flex justify-center p-10"><Spinner className="text-brand" /></div>;
@@ -71,7 +80,8 @@ export function PlansTab() {
                       <div className="mt-3 flex flex-wrap gap-2">
                         {v.periods.map((x) => <span key={x.months} className="rounded-control bg-subtle px-3 py-1.5 text-sm"><b>{rupees(x.pricePaise)}</b> / {per(x.months)}</span>)}
                       </div>
-                      <p className="mt-2 text-xs text-muted">Covers: {v.propertyTypes ? v.propertyTypes.map(typeLabel).join(", ") : fam === "ALL" ? "every property type" : `all ${(data.groups.find((g) => g.key === fam)?.label ?? fam).toLowerCase()}`}</p>
+                      <ChannelSummary plan={p} />
+                      <p className="text-xs text-muted">Covers: {v.propertyTypes ? v.propertyTypes.map(typeLabel).join(", ") : fam === "ALL" ? "every property type" : `all ${(data.groups.find((g) => g.key === fam)?.label ?? fam).toLowerCase()}`}</p>
                       <p className="text-xs text-muted">{v.unitLimit ? `Up to ${v.unitLimit} ${fam === "PG" ? "beds" : "units"}` : `Unlimited ${fam === "PG" ? "beds" : "units"}`}</p>
                       <ul className="mt-3 flex-1 space-y-1 text-sm">
                         {Object.entries(v.features).map(([k, val]) => (
@@ -81,7 +91,12 @@ export function PlansTab() {
                     </>
                   )}
                   {p.upcoming && <Alert kind="info" className="mt-3">Version {p.upcoming.version} with new prices starts {formatDate(p.upcoming.effectiveFrom)}.</Alert>}
-                  {manage && <Button variant="secondary" className="mt-4" onClick={() => setEdit(p)}>Edit plan</Button>}
+                  {manage && (
+                    <div className="mt-4 flex gap-2">
+                      <Button variant="secondary" className="flex-1" onClick={() => setEdit(p)}>Edit plan</Button>
+                      {v && <Button variant="ghost" onClick={() => setStore(p)}>Channels</Button>}
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -100,6 +115,7 @@ export function PlansTab() {
         </ul>
       </section>
       {edit && <PlanForm plan={edit === "new" ? null : edit} keys={data.featureKeys} groups={data.groups} types={data.propertyTypes} onClose={() => setEdit(null)} onDone={async (m) => { setEdit(null); setMsg(m); await reload(); }} />}
+      {store && <ChannelsForm plan={store} prefix={data.appleProductPrefix} gstPercent={data.gstPercent} onClose={() => setStore(null)} onDone={async (m) => { setStore(null); setMsg(m); await reload(); }} />}
       {addon && <AddonForm addon={addon} onClose={() => setAddon(null)} onDone={async (m) => { setAddon(null); setMsg(m); await reload(); }} />}
     </div>
   );
@@ -229,6 +245,125 @@ function AddonForm({ addon, onClose, onDone }: { addon: Addon; onClose: () => vo
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           <Button loading={s.busy} disabled={reason.trim().length < 5} onClick={() => void s.submit(async () => { await request(`/admin/billing/addons/${addon.code}`, { method: "PUT", body: { name, pricePaise: toPaise(price), isActive, reason } }); await onDone(`${name} saved.`); })}>Save</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Where each period is sold (card summary). */
+function ChannelSummary({ plan }: { plan: Plan }) {
+  const on = (f: (c: PeriodChannels) => boolean) => plan.channels.filter(f).map((c) => per(c.months));
+  const web = on((c) => c.web.active);
+  const android = on((c) => c.android.active && !!c.android.productId && c.android.storeActive);
+  const ios = on((c) => c.ios.active && !!c.ios.productId && c.ios.storeActive);
+  const line = (label: string, list: string[], none: string) => <p>{label}: {list.length ? list.join(", ") : <span className="text-warning">{none}</span>}</p>;
+  return (
+    <div className="mt-2 space-y-0.5 text-xs text-muted">
+      {line("Web", web, "off")}
+      {line("Android (Google Play)", android, "not sold (no Play product)")}
+      {line("iPhone (App Store)", ios, "not sold (no App Store product)")}
+    </div>
+  );
+}
+
+interface PlayPrice { planCode: string; months: number; productId: string; basePlanId: string; playPaise: number | null; state: string | null }
+
+/**
+ * Billing > Plans > Channels: per period the Web on / off, Android and iOS price (empty = same as web),
+ * on / off per channel, Play product + base plan id and App Store product id. Store prices must be set to
+ * the channel price plus GST in Play Console / App Store Connect.
+ */
+function ChannelsForm({ plan, prefix, gstPercent, onClose, onDone }: { plan: Plan; prefix: string; gstPercent: number; onClose: () => void; onDone: (m: string) => Promise<void> }) {
+  const [rows, setRows] = useState(() =>
+    plan.channels.map((c) => ({
+      months: c.months,
+      web: c.webPricePaise,
+      webActive: c.web.active,
+      aPrice: c.android.pricePaise == null ? "" : toRupeeText(c.android.pricePaise),
+      aActive: c.android.active,
+      aProduct: c.android.productId ?? "",
+      aBase: c.android.basePlanId ?? "",
+      aStore: c.android.productId ? c.android.storeActive : true,
+      iPrice: c.ios.pricePaise == null ? "" : toRupeeText(c.ios.pricePaise),
+      iActive: c.ios.active,
+      iProduct: c.ios.productId ?? "",
+      iStore: c.ios.productId ? c.ios.storeActive : true,
+    })),
+  );
+  const [from, setFrom] = useState("");
+  const [reason, setReason] = useState("");
+  const s = useSubmit();
+  const play = useQuery(() => request<{ configured: boolean; items: PlayPrice[] }>("/admin/billing/plans/google-prices"), []);
+  const set = (i: number, patch: Partial<(typeof rows)[number]>) => setRows((x) => x.map((y, j) => (j === i ? { ...y, ...patch } : y)));
+  const withGst = (paise: number) => Math.round(paise * (1 + gstPercent / 100));
+  const save = () =>
+    s.submit(async () => {
+      await request(`/admin/billing/plans/${plan.code}/channels`, {
+        method: "PUT",
+        body: {
+          periods: rows.map((r) => ({
+            months: r.months,
+            web: { active: r.webActive },
+            android: { pricePaise: r.aPrice ? toPaise(r.aPrice) : null, active: r.aActive, productId: r.aProduct.trim() || null, basePlanId: r.aBase.trim() || null, storeActive: r.aStore },
+            ios: { pricePaise: r.iPrice ? toPaise(r.iPrice) : null, active: r.iActive, productId: r.iProduct.trim() || null, storeActive: r.iStore },
+          })),
+          ...(from ? { effectiveFrom: new Date(`${from}T00:00:00+05:30`).toISOString() } : {}),
+          reason,
+        },
+      });
+      await onDone(`Channels for ${plan.name} saved.`);
+    });
+  return (
+    <Modal open onClose={onClose} size="lg" title={`Channels: ${plan.name}`} description="Prices before GST. Leave Android or iPhone price empty to use the web price. A period is sold in a store only with its store product id.">
+      <div className="space-y-4">
+        {s.error && <Alert kind="error">{s.error}</Alert>}
+        <Alert kind="warning">
+          Set the same price plus {gstPercent}% GST in Play Console (base plan price, India) and App Store Connect (price for India). Typical: Android about web + 15%, iPhone web + 15 to 30%, rounded to a store price. Apple prices can't be read here, so check them by hand.
+        </Alert>
+        {rows.map((r, i) => {
+          const pp = play.data?.items.find((x) => x.planCode === plan.code && x.months === r.months);
+          const aPaise = r.aPrice ? toPaise(r.aPrice) : r.web;
+          const mismatch = pp?.playPaise != null && Math.abs(pp.playPaise - withGst(aPaise)) > 100;
+          return (
+            <section key={r.months} className="rounded-control border border-line p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-semibold">{periodLabel(r.months)}</h3>
+                <Checkbox label={`Web: ${rupees(r.web)}`} checked={r.webActive} onChange={(e) => set(i, { webActive: e.target.checked })} />
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">Android (Google Play)</p>
+                  <Input label="Price before GST (₹)" type="number" min={0} placeholder={toRupeeText(r.web)} value={r.aPrice} onChange={(e) => set(i, { aPrice: e.target.value })} hint={`Play price with GST: ${rupees(withGst(aPaise))}`} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input label="Play product id" placeholder={plan.code.toLowerCase()} value={r.aProduct} onChange={(e) => set(i, { aProduct: e.target.value.trim() })} />
+                    <Input label="Base plan id" placeholder={`prepaid-${r.months}m`} value={r.aBase} onChange={(e) => set(i, { aBase: e.target.value.trim() })} />
+                  </div>
+                  {!r.aProduct && <Button size="sm" variant="ghost" onClick={() => set(i, { aProduct: plan.code.toLowerCase(), aBase: `prepaid-${r.months}m` })}>Use suggested ids</Button>}
+                  <div className="flex flex-wrap gap-4">
+                    <Checkbox label="On for Android" checked={r.aActive && r.aStore} onChange={(e) => set(i, { aActive: e.target.checked, aStore: e.target.checked })} />
+                  </div>
+                  {pp && (pp.playPaise == null ? <Badge tone="warning">Base plan not found in Play</Badge> : mismatch ? <Badge tone="danger">Play price {rupees(pp.playPaise)} doesn't match</Badge> : <Badge tone="success">Play price matches</Badge>)}
+                </div>
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">iPhone (App Store)</p>
+                  <Input label="Price before GST (₹)" type="number" min={0} placeholder={toRupeeText(r.web)} value={r.iPrice} onChange={(e) => set(i, { iPrice: e.target.value })} hint={`App Store price with GST: ${rupees(withGst(r.iPrice ? toPaise(r.iPrice) : r.web))}`} />
+                  <Input label="App Store product id" className="font-mono" placeholder={`${prefix}.${plan.code.toLowerCase()}.${r.months}m`} value={r.iProduct} onChange={(e) => set(i, { iProduct: e.target.value.trim() })} />
+                  {!r.iProduct && <Button size="sm" variant="ghost" onClick={() => set(i, { iProduct: `${prefix}.${plan.code.toLowerCase()}.${r.months}m` })}>Use suggested id</Button>}
+                  <Checkbox label="On for iPhone" checked={r.iActive && r.iStore} onChange={(e) => set(i, { iActive: e.target.checked, iStore: e.target.checked })} />
+                </div>
+              </div>
+            </section>
+          );
+        })}
+        {play.data && !play.data.configured && <p className="text-xs text-muted">Add the Google Play service account in Billing &gt; Settings to compare Play prices here.</p>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input label="New prices start on (optional)" type="date" value={from} onChange={(e) => setFrom(e.target.value)} hint="Empty = now. Buyers keep what they paid." />
+          <Textarea label="Reason (for the audit log)" value={reason} onChange={(e) => setReason(e.target.value)} rows={2} />
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button loading={s.busy} disabled={reason.trim().length < 5} onClick={() => void save()}>Save</Button>
         </div>
       </div>
     </Modal>

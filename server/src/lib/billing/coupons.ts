@@ -11,10 +11,11 @@ export const COUPON_AUDIENCES = ["ASSIGNED", "SEGMENT", "PUBLIC", "REFERRAL"] as
 export const COUPON_STATUSES = ["DRAFT", "PENDING_APPROVAL", "ACTIVE", "PAUSED", "EXPIRED", "ARCHIVED"] as const;
 export type CouponType = (typeof COUPON_TYPES)[number];
 
-export type CouponError = "COUPON_INVALID" | "COUPON_EXPIRED" | "COUPON_NOT_FOR_YOU" | "COUPON_LIMIT_REACHED" | "COUPON_NOT_APPLICABLE" | "COUPON_MIN_AMOUNT" | "COUPON_TOO_MANY_TRIES";
+export type CouponError = "COUPON_INVALID" | "COUPON_EXPIRED" | "COUPON_NOT_FOR_YOU" | "COUPON_LIMIT_REACHED" | "COUPON_NOT_APPLICABLE" | "COUPON_MIN_AMOUNT" | "COUPON_TOO_MANY_TRIES" | "COUPON_NOT_FOR_STORE";
 
 export const COUPON_MESSAGES: Record<CouponError, string> = {
   COUPON_INVALID: "This coupon code isn't valid. Check the code and try again.",
+  COUPON_NOT_FOR_STORE: "Coupons can't be used for App Store purchases.",
   COUPON_EXPIRED: "This coupon has expired.",
   COUPON_NOT_FOR_YOU: "This coupon isn't available for your account.",
   COUPON_LIMIT_REACHED: "This coupon has already been used the maximum number of times.",

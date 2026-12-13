@@ -59,6 +59,8 @@ export async function createRefund(staffId: string, paymentId: string, amountPai
   if (e.refundablePaise <= 0) throw new RefundError("NOT_REFUNDABLE", "Nothing left to refund on this payment.");
   if (amountPaise > e.refundablePaise) throw new RefundError("AMOUNT_TOO_HIGH", "The amount is more than what's left to refund.");
   const pay = await prisma.billingPayment.findUniqueOrThrow({ where: { id: paymentId } });
+  if (pay.source === "APPLE") throw new RefundError("NOT_REFUNDABLE", "App Store purchases are refunded by Apple (reportaproblem.apple.com). The plan is updated when Apple tells us.");
+  if (pay.source === "GOOGLE_PLAY") throw new RefundError("NOT_REFUNDABLE", "Google Play purchases are refunded in Play Console (Order management). The plan is updated when Google tells us.");
   const refund = await prisma.$transaction(async (tx) => {
     const r = await tx.billingRefund.create({ data: { paymentId, amountPaise: BigInt(amountPaise), reason: reason.slice(0, 300), status: "PENDING", requestedById: staffId } });
     await tx.billingAuditLog.create({ data: { staffUserId: staffId, action: "refund.create", entity: "payment", entityId: paymentId, after: { refundId: r.id, amountPaise, withinWindow: e.withinWindow, featureUsed: e.featureUsed }, reason: reason.slice(0, 500) } });
@@ -79,14 +81,14 @@ export async function createRefund(staffId: string, paymentId: string, amountPai
     if (g.status === "processed") await onRefundUpdate(g.id, "PROCESSED");
   } catch {
     await prisma.billingRefund.update({ where: { id: refund.id }, data: { status: "FAILED" } });
-    console.error("[billing] refund request failed", { refundId: refund.id });
+    console.error("[billing] refund request failed");
     throw new RefundError("GATEWAY_ERROR", "Razorpay didn't accept the refund. Try again later.");
   }
   return refund.id;
 }
 
 /** refund.processed / refund.failed (by gateway refund id, or our id for manual refunds). Idempotent. */
-export async function onRefundUpdate(refundRef: string, status: "PROCESSED" | "FAILED", byInternalId = false): Promise<void> {
+export async function onRefundUpdate(refundRef: string, status: "PROCESSED" | "FAILED", byInternalId = false, opts: { notifyType?: string; body?: string } = {}): Promise<void> {
   const where: Prisma.BillingRefundWhereUniqueInput = byInternalId ? { id: refundRef } : { gatewayRefundId: refundRef };
   const done = await prisma.$transaction(async (tx) => {
     const r = await tx.billingRefund.findUnique({ where });
@@ -102,8 +104,8 @@ export async function onRefundUpdate(refundRef: string, status: "PROCESSED" | "F
     return { r, pay };
   });
   if (!done) return;
-  console.info("[billing] refund updated", { refundId: done.r.id, status });
-  if (done.pay) await notify(done.pay.order.userId, "Refund processed", "Your refund has been processed. It may take 5 to 7 working days to reach your account.", "/billing", undefined, { type: "REFUND_PROCESSED" });
+  console.info("[billing] refund updated", { status });
+  if (done.pay) await notify(done.pay.order.userId, "Refund processed", opts.body ?? "Your refund has been processed. It may take 5 to 7 working days to reach your account.", "/billing", undefined, { type: opts.notifyType ?? "REFUND_PROCESSED" });
 }
 
 /** Full refund: the plan period it bought ends now; add-on credits it gave are removed. */

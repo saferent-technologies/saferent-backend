@@ -9,6 +9,9 @@ import { consumeRateLimit } from "../lib/rateLimit";
 import { ensureSafeRentId, normalizePhone, normalizeSafeRentId } from "../lib/safeRentId";
 import { hasRole, me } from "../middleware/auth";
 import { ROLE_INFO } from "../rbac/catalog";
+import { useTenantReport } from "../services/billing/allowanceUse";
+
+const isStaffUser = (req: Request) => !!ROLE_INFO[me(req).role as keyof typeof ROLE_INFO]?.isStaff;
 
 /*
  * Landlord tools to find a tenant:
@@ -79,6 +82,9 @@ export async function tenantReport(req: Request, res: Response): Promise<void> {
   const viewer = me(req);
   await consumeRateLimit(`tenant-report:${viewer.id}`, RATE_LIMITS.TENANT_REPORT.limit, RATE_LIMITS.TENANT_REPORT.windowMs);
   const u = await findTarget(req);
+  // One tenant report from the plan's allowance (while the plan is live), else from reports bought
+  // separately; none → 402 PLAN_REQUIRED. The same tenant again within 30 days is free.
+  const billing = isStaffUser(req) ? { charged: false, source: null } : await useTenantReport(viewer.id, u.id);
 
   const [reviewRows, leases, dues] = await Promise.all([
     prisma.rentalReview.findMany({
@@ -130,6 +136,7 @@ export async function tenantReport(req: Request, res: Response): Promise<void> {
   await logActivity(req, "tenant.report", "user", u.id, { by: u.by, reviews: reviews.length, leases: leases.length });
   res.setHeader("Cache-Control", "no-store, private");
   res.json({
+    billing,
     user: card(u),
     reviewStats: { average, count: reviews.length },
     reviews,

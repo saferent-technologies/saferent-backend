@@ -1,4 +1,5 @@
 import {
+  Trash2,
   Activity,
   BarChart3,
   Bell,
@@ -67,6 +68,7 @@ export const NAVIGATION: NavGroup[] = [
     label: "Users",
     items: [
       { to: "/users", label: "Users", icon: Users, anyOf: ["users.view", "payments.view", "rent.view", "wallet.adjust", "support.manage"], labelFor: { FINANCE_ADMIN: "Customers", SUPPORT: "Customers" } },
+      { to: "/users/deletion-requests", label: "Deletion requests", icon: Trash2, anyOf: ["users.delete"] },
       { to: "/admin/kyc", label: "Owner verification", icon: UserCheck, anyOf: ["users.manage"] },
       { to: "/admin/kyc-settings", label: "Verification settings", icon: UserCheck, anyOf: [], roles: ["SUPER_ADMIN"] },
       { to: "/roles", label: "Roles & permissions", icon: KeyRound, anyOf: ["roles.manage"] },
@@ -107,7 +109,7 @@ export const NAVIGATION: NavGroup[] = [
       { to: "/finance", label: "Finance", icon: IndianRupee, anyOf: ["payments.view", "invoices.manage", "refunds.manage", "commissions.manage", "finance.reports"] },
       { to: "/admin/wallets", label: "Wallet adjustments", icon: Wallet, anyOf: ["wallet.adjust"] },
       { to: "/admin/billing", label: "Billing", icon: BadgePercent, anyOf: ["billing.view", "billing.coupons.manage", "billing.coupons.approve", "billing.invoices.manage", "billing.audit.view"] },
-      { to: "/billing", label: "My plan", icon: BadgePercent, anyOf: [], roles: ["LANDLORD"] },
+      { to: "/billing", label: "Plans and billing", icon: BadgePercent, anyOf: [], roles: ["LANDLORD"] },
       { to: "/admin/payment-gateways", label: "Payment gateways", icon: IndianRupee, anyOf: ["settings.manage", "wallet.adjust"] },
       { to: "/admin/referrals", label: "Referrals", icon: Gift, anyOf: ["referrals.manage"] },
       { to: "/referrals", label: "Refer & earn", icon: Gift, anyOf: ["leases.view"], roles: ["LANDLORD", "TENANT"] },

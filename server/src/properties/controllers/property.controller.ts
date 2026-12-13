@@ -20,7 +20,7 @@ import { can, hasRole, me } from "../../middleware/auth";
 import { and, propertyWhere, rentWhere } from "../../rbac/access";
 import { hasPermission } from "../../rbac/policy";
 import { hasRoleWhere } from "../../controllers/users.controller";
-import {
+import { RETIRED_PG_FIELDS,
   ACTIVE_STATUSES,
   DEFAULT_COMPLETENESS_WEIGHTS,
   AVAILABILITY,
@@ -75,7 +75,7 @@ import { notifyStaff } from "../../lib/notifyStaff";
 import { dateChangesFor } from "../../controllers/leaseDates.controller";
 
 /** Building fields removed from some property types (e.g. APARTMENT parkingAvailable → Amenities). */
-const RETIRED_BUILDING_FIELDS = new Set(["parkingAvailable"]);
+const RETIRED_BUILDING_FIELDS = new Set<string>(["parkingAvailable", ...RETIRED_PG_FIELDS]);
 
 export const WIZARD_STEPS = [
   { step: 1, key: "category", title: "Select category" },
@@ -128,7 +128,7 @@ export async function listPropertyTypes(_req: Request, res: Response): Promise<v
 /** GET /api/v1/amenities */
 export async function listAmenities(_req: Request, res: Response): Promise<void> {
   const rows = await prisma.amenityDefinition.findMany({ where: { active: true }, orderBy: { sortOrder: "asc" } });
-  res.json({ items: rows.map((r) => ({ key: r.key, label: r.label, categories: r.categories })), total: rows.length, page: 1, pageSize: rows.length, totalPages: 1 });
+  res.json({ items: rows.map((r) => ({ key: r.key, label: r.label, categories: r.categories, scope: r.scope, propertyTypes: r.propertyTypes ?? null })), total: rows.length, page: 1, pageSize: rows.length, totalPages: 1 });
 }
 
 /** POST /api/v1/properties — create a draft. Owner is derived from the verified token, never from the body. */

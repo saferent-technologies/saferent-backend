@@ -19,7 +19,7 @@ import { request } from "@/services/api";
 import type { Paged } from "@/types/auth";
 import { errorMessage } from "@/utils/errors";
 import { formatDate, formatMoney, formatTimestamp, labelize } from "@/utils/format";
-import { CompletenessMeter, CostBreakdownView, Facts, ValueText } from "./components";
+import { BenefitsList, CompletenessMeter, CostBreakdownView, Facts, ValueText } from "./components";
 import { InvitationsTab, InviteTenantModal, inviteTargets } from "./TenantInvites";
 import { PossibleDuplicates } from "./PossibleDuplicates";
 import { PropertyVideosTab } from "./PropertyVideos";
@@ -498,7 +498,8 @@ function DetailsTab({ p }: { p: PropertyDetail }) {
           <Facts
             items={[
               ["Rent due day", pr.rentDueDay ?? "—"],
-              ["Advance rent", pr.advanceRentMonths !== null ? `${pr.advanceRentMonths} months` : "—"],
+              // Not asked any more (the deposit is the advance); older listings still show their value.
+              ...(pr.advanceRentMonths ? [["Advance rent (old)", `${pr.advanceRentMonths} months`] as [string, string]] : []),
               ["Lock-in", pr.lockInPeriodMonths !== null ? `${pr.lockInPeriodMonths} months` : "—"],
               ["Notice period", pr.noticePeriodDays !== null ? `${pr.noticePeriodDays} days` : "—"],
               ["Agreement charges", pr.agreementCharges ? `${formatMoney(pr.agreementCharges)} (${labelize(pr.agreementChargesPaidBy)})` : <ValueText key="pb" value={pr.agreementChargesPaidBy} />],
@@ -510,6 +511,7 @@ function DetailsTab({ p }: { p: PropertyDetail }) {
         ) : (
           <p className="text-sm text-muted">Not added.</p>
         )}
+        {pr && ((pr as { benefits?: string[] }).benefits ?? []).length > 0 && <div className="mt-4"><BenefitsList benefits={(pr as { benefits?: string[] }).benefits} /></div>}
       </section>
     </div>
   );

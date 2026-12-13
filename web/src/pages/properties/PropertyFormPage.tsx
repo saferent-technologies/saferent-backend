@@ -25,8 +25,8 @@ import { cn } from "@/utils/cn";
 import { AppError, errorMessage } from "@/utils/errors";
 import { formatMoney, labelize } from "@/utils/format";
 import { currentPosition, INDIAN_STATES, normalizeState } from "@/utils/location";
-import { CompletenessMeter, CostBreakdownView, DisclosureSelect, DynamicFields, toApiValues, type Values } from "./components";
-import { imagePath, type Disclosure, type PropertyCan, type PropertyDetail, type PropertyTypeDef, type PropertyTypesResponse, type Unit, type PendingRevision, unitPriced } from "./types";
+import { BenefitsEditor, CompletenessMeter, CostBreakdownView, DisclosureSelect, DynamicFields, toApiValues, type Values } from "./components";
+import { imagePath, type AmenityItem, type Disclosure, type PropertyCan, type PropertyDetail, type PropertyTypeDef, type PropertyTypesResponse, type Unit, type PendingRevision, unitPriced } from "./types";
 
 type Msg = { kind: "success" | "error" | "warning"; text: string } | null;
 
@@ -481,6 +481,7 @@ function UnitForm({ p, type, unit, onSaved, setMsg }: { p: PropertyDetail; type:
   const [values, setValues] = useState<Values>(() => (unit ? { ...unit.attributes, ...unit, availableFrom: unit.availableFrom?.slice(0, 10) ?? "" } : { availabilityStatus: "AVAILABLE", furnishing: "NOT_DISCLOSED" }));
   const [rent, setRent] = useState(unit?.pricing?.monthlyRent ?? "");
   const [deposit, setDeposit] = useState(unit?.pricing?.securityDeposit ?? "");
+  const [benefits, setBenefits] = useState<string[]>(() => (unit?.pricing as { benefits?: string[] } | null | undefined)?.benefits ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fields = type.unitFields.filter((f) => !(f.key === "availabilityStatus" && values.availabilityStatus === "OCCUPIED"));
@@ -491,7 +492,8 @@ function UnitForm({ p, type, unit, onSaved, setMsg }: { p: PropertyDetail; type:
     try {
       const body: Values = { ...toApiValues(fields, values) };
       if (body.availabilityStatus === "OCCUPIED") delete body.availabilityStatus;
-      if (rent !== "" || deposit !== "") body.pricing = { monthlyRent: rent === "" ? null : String(rent), securityDeposit: deposit === "" ? null : String(deposit) };
+      const withBenefits = unitPriced(p);
+      if (rent !== "" || deposit !== "" || (withBenefits && (benefits.length || unit))) body.pricing = { ...(rent !== "" || deposit !== "" ? { monthlyRent: rent === "" ? null : String(rent), securityDeposit: deposit === "" ? null : String(deposit) } : {}), ...(withBenefits ? { benefits } : {}) };
       if (unit) await request(`/properties/${p.id}/units/${unit.id}`, { method: "PATCH", body: { ...body, version: unit.version } });
       else await request(`/properties/${p.id}/units`, { method: "POST", body });
       await onSaved();
@@ -512,6 +514,7 @@ function UnitForm({ p, type, unit, onSaved, setMsg }: { p: PropertyDetail; type:
         <Input label="Monthly rent (₹)" type="number" min={0} step="any" value={String(rent ?? "")} onChange={(e) => setRent(e.target.value)} hint="You can add all charges in the Rent & charges step." />
         <Input label="Security deposit (₹)" type="number" min={0} step="any" value={String(deposit ?? "")} onChange={(e) => setDeposit(e.target.value)} />
       </div>
+      {unitPriced(p) && <BenefitsEditor value={benefits} onChange={setBenefits} inherited={(p.pricing as { benefits?: string[] } | null)?.benefits ?? []} />}
       {type.floorWise && unit && <DuplexFloors p={p} unit={unit} onSaved={onSaved} />}
       {unitPriced(p) && unit && <ScopedAmenities p={p} target={{ unitId: unit.id }} current={unit.amenities} what={(type.unitLabel ?? "unit").toLowerCase()} onSaved={onSaved} />}
       {unitPriced(p) && !unit && <p className="text-xs text-muted">Save the {(type.unitLabel ?? "unit").toLowerCase()} first, then add its amenities. Its room photos are added in step 10.</p>}
@@ -524,7 +527,7 @@ function UnitForm({ p, type, unit, onSaved, setMsg }: { p: PropertyDetail; type:
 
 /** Amenities inside one flat / portion / shop / villa or PG room (the building's common amenities are in step 8). */
 function ScopedAmenities({ p, target, current, what, onSaved }: { p: PropertyDetail; target: { unitId: string } | { roomId: string }; current: Unit["amenities"]; what: string; onSaved: () => Promise<void> }) {
-  const catalog = useQuery(() => request<{ items: Array<{ key: string; label: string; categories: string[] }> }>("/amenities"), []);
+  const catalog = useQuery(() => request<{ items: AmenityItem[] }>("/amenities"), []);
   const own = current ?? [];
   const [selected, setSelected] = useState<Record<string, Disclosure>>(() => Object.fromEntries(own.filter((a) => !a.key.startsWith("custom:")).map((a) => [a.key, a.status])));
   const [custom, setCustom] = useState<string[]>(() => own.filter((a) => a.key.startsWith("custom:")).map((a) => a.label));
@@ -532,7 +535,9 @@ function ScopedAmenities({ p, target, current, what, onSaved }: { p: PropertyDet
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const common = new Set(p.amenities.map((a) => a.key));
-  const items = (catalog.data?.items ?? []).filter((a) => a.categories.includes(p.category));
+  const scope = "roomId" in target ? "PG_ROOM" : "UNIT";
+  const ownKeys = new Set(own.map((a) => a.key));
+  const items = amenitiesFor(catalog.data?.items, p, [scope], ownKeys);
   const save = async () => {
     setBusy(true);
     setNote(null);
@@ -863,13 +868,20 @@ function PoliciesStep({ p, reload, next, setMsg }: StepProps) {
 }
 
 /* Step 8 */
+/** Amenities offered for this property type and scope (anything already chosen stays listed). */
+function amenitiesFor(items: AmenityItem[] | undefined, p: PropertyDetail, scopes: AmenityItem["scope"][], chosen: Set<string>) {
+  return (items ?? []).filter((a) => a.categories.includes(p.category) && (!a.propertyTypes || a.propertyTypes.includes(p.propertyType)) && (scopes.includes(a.scope ?? "BUILDING") || chosen.has(a.key)));
+}
+
 function AmenitiesStep({ p, reload, next, setMsg }: StepProps) {
-  const catalog = useQuery(() => request<{ items: Array<{ key: string; label: string; categories: string[] }> }>("/amenities"), []);
+  const catalog = useQuery(() => request<{ items: AmenityItem[] }>("/amenities"), []);
   const [selected, setSelected] = useState<Record<string, Disclosure>>(() => Object.fromEntries(p.amenities.filter((a) => !a.key.startsWith("custom:")).map((a) => [a.key, a.status])));
   const [custom, setCustom] = useState<string[]>(() => p.amenities.filter((a) => a.key.startsWith("custom:")).map((a) => a.label));
   const [newCustom, setNewCustom] = useState("");
   const { busy, run } = useSaver({ reload, setMsg });
-  const items = (catalog.data?.items ?? []).filter((a) => a.categories.includes(p.category));
+  const hasSubUnits = unitPriced(p) || p.rooms.length > 0 || p.structure === "ROOMS_BEDS";
+  // Buildings: common amenities only (flat / room ones are added there). A house or shop has one list.
+  const items = amenitiesFor(catalog.data?.items, p, hasSubUnits ? ["BUILDING"] : ["BUILDING", "UNIT"], new Set(p.amenities.map((a) => a.key)));
   const save = () =>
     run(() =>
       request(`/properties/${p.id}/amenities`, {
@@ -939,7 +951,6 @@ function PricingStep({ p, type, enums, reload, next, setMsg }: StepProps) {
   const [v, setV] = useState<Record<string, string>>(() => ({
     monthlyRent: pr?.monthlyRent ?? "",
     securityDeposit: pr?.securityDeposit ?? "",
-    advanceRentMonths: pr?.advanceRentMonths?.toString() ?? "",
     rentDueDay: pr?.rentDueDay?.toString() ?? "",
     lateFeePolicy: pr?.lateFeePolicy ?? "",
     lockInPeriodMonths: pr?.lockInPeriodMonths?.toString() ?? "",
@@ -950,6 +961,7 @@ function PricingStep({ p, type, enums, reload, next, setMsg }: StepProps) {
     refundPolicy: pr?.refundPolicy ?? "",
     otherTerms: pr?.otherTerms ?? "",
   }));
+  const [benefits, setBenefits] = useState<string[]>(() => (pr as { benefits?: string[] } | null | undefined)?.benefits ?? []);
   const [depositUsable, setDepositUsable] = useState<boolean>(() => Boolean((pr as { depositUsableAsRent?: boolean | null } | null | undefined)?.depositUsableAsRent));
   const [charges, setCharges] = useState(() =>
     CHARGE_ROWS.map(([kind, label]) => {
@@ -965,13 +977,14 @@ function PricingStep({ p, type, enums, reload, next, setMsg }: StepProps) {
       request(`/properties/${p.id}/pricing`, {
         method: "PUT",
         body: {
-          ...(showTerms ? { monthlyRent: money(v.monthlyRent), securityDeposit: money(v.securityDeposit), advanceRentMonths: num(v.advanceRentMonths), rentDueDay: num(v.rentDueDay), lockInPeriodMonths: num(v.lockInPeriodMonths), noticePeriodDays: num(v.noticePeriodDays) } : {}),
+          ...(showTerms ? { monthlyRent: money(v.monthlyRent), securityDeposit: money(v.securityDeposit), rentDueDay: num(v.rentDueDay), lockInPeriodMonths: num(v.lockInPeriodMonths), noticePeriodDays: num(v.noticePeriodDays) } : {}),
           ...(showTerms ? { agreementCharges: money(v.agreementCharges), agreementChargesPaidBy: v.agreementChargesPaidBy } : {}),
           lateFeePolicy: v.lateFeePolicy || null,
           rentIncreasePolicy: v.rentIncreasePolicy || null,
           refundPolicy: v.refundPolicy || null,
           otherTerms: v.otherTerms || null,
           depositUsableAsRent: depositUsable,
+          benefits,
           charges: charges.map((c) => ({
             kind: c.kind,
             label: c.label,
@@ -1004,7 +1017,6 @@ function PricingStep({ p, type, enums, reload, next, setMsg }: StepProps) {
                 <Input label="Security deposit (₹)" type="number" min={0} value={v.securityDeposit} onChange={set("securityDeposit")} />
               </>
             )}
-            <Input label="Advance rent (months)" type="number" min={0} max={24} value={v.advanceRentMonths} onChange={set("advanceRentMonths")} />
             <Input label="Rent due day (1–28)" type="number" min={1} max={28} value={v.rentDueDay} onChange={set("rentDueDay")} />
             <Input label="Lock-in period (months)" type="number" min={0} value={v.lockInPeriodMonths} onChange={set("lockInPeriodMonths")} />
             <Input label="Notice period (days)" type="number" min={0} value={v.noticePeriodDays} onChange={set("noticePeriodDays")} />
@@ -1013,6 +1025,7 @@ function PricingStep({ p, type, enums, reload, next, setMsg }: StepProps) {
         <Select label="Agreement charges paid by" options={["LANDLORD", "TENANT", "SHARED", "NOT_APPLICABLE", "NOT_DISCLOSED"].map((o) => ({ value: o, label: labelize(o) }))} value={v.agreementChargesPaidBy} onChange={set("agreementChargesPaidBy")} />
       </div>
       )}
+      <div className="mb-6"><BenefitsEditor value={benefits} onChange={setBenefits} /></div>
       <h3 className="mb-2 font-semibold">Charges</h3>
       <div className="space-y-2">
         {charges.map((c, i) => (

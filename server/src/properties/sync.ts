@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { AMENITIES, DEFAULT_COMPLETENESS_WEIGHTS, PROPERTY_TYPES } from "./catalog";
+import { AMENITIES, amenityTypes, DEFAULT_COMPLETENESS_WEIGHTS, PROPERTY_TYPES } from "./catalog";
 
 /**
  * Syncs the property catalog (types + field schemas, amenities) from code into MySQL at startup.
@@ -26,8 +26,8 @@ export async function syncPropertyCatalog(): Promise<void> {
   for (const [i, a] of AMENITIES.entries()) {
     await prisma.amenityDefinition.upsert({
       where: { key: a.key },
-      create: { key: a.key, label: a.label, categories: a.categories as unknown as Prisma.InputJsonValue, sortOrder: i },
-      update: { categories: a.categories as unknown as Prisma.InputJsonValue, sortOrder: i },
+      create: { key: a.key, label: a.label, categories: a.categories as unknown as Prisma.InputJsonValue, scope: a.scope, propertyTypes: amenityTypes(a), sortOrder: i },
+      update: { categories: a.categories as unknown as Prisma.InputJsonValue, scope: a.scope, propertyTypes: amenityTypes(a), sortOrder: i },
     });
   }
   await prisma.platformSetting.upsert({

@@ -774,6 +774,8 @@ model User {
   deletedSnapshot    Json?         @map("deleted_snapshot")
   /// HMAC of the deleted account's phone number, so signing in with it again shows "account deleted".
   deletedPhoneHash   String?       @map("deleted_phone_hash") @db.Char(64)
+  /// Google Play obfuscatedExternalAccountId: HMAC of the user id (no personal data).
+  playAccountId      String?       @unique @map("play_account_id") @db.Char(64)
   /// Why / when the account was last suspended or deactivated (shown to the user on sign-in).
   statusReason       String?       @map("status_reason") @db.VarChar(300)
   statusChangedAt    DateTime?     @map("status_changed_at")
@@ -1097,6 +1099,10 @@ model AmenityDefinition {
   label      String   @db.VarChar(80)
   /// JSON array of PropertyCategory values this amenity applies to.
   categories Json
+  /// Where it is added: BUILDING (common), UNIT (inside a flat / house / shop) or PG_ROOM (inside a PG room).
+  scope      String   @default("BUILDING") @db.VarChar(10)
+  /// Property type keys it applies to (computed from the catalog).
+  propertyTypes Json? @map("property_types")
   active     Boolean  @default(true)
   sortOrder  Int      @default(0) @map("sort_order")
 
@@ -1432,6 +1438,8 @@ model PropertyPricing {
   rentNegotiable         Disclosure      @default(NOT_DISCLOSED) @map("rent_negotiable")
   /// Tenant may pay rent from the security deposit (landlord approves each use). NULL on a flat = building's setting.
   depositUsableAsRent    Boolean?        @map("deposit_usable_as_rent")
+  /// Up to 10 short benefits shown on the listing ("No brokerage", "Free Wi-Fi" …). NULL on a flat = building's list.
+  benefits               Json?
   updatedAt              DateTime        @updatedAt @map("updated_at")
 
   property Property        @relation(fields: [propertyId], references: [id], onDelete: Cascade)
@@ -3183,6 +3191,8 @@ model BillingPlanVersion {
   tierRules      Json?    @map("tier_rules")
   /// Units covered (STARTER = 10). NULL = unlimited.
   unitLimit      Int?     @map("unit_limit")
+  /// Property type keys this version covers. NULL = every type of the plan's group (ALL: every type).
+  propertyTypes  Json?    @map("property_types")
   /// { "listing": true, "auto_rent_reminders": true, "tenant_reports_included": 10, … }
   features       Json
   /// [{ "months": 12, "discountPercent": 0 }, { "months": 24, "discountPercent": 10 }]
@@ -3282,6 +3292,8 @@ model BillingFreeSlot {
   usedUpReason         String?   @map("used_up_reason") @db.VarChar(20)
   resetById            String?   @map("reset_by_id") @db.Char(36)
   resetReason          String?   @map("reset_reason") @db.VarChar(300)
+  /// Free listing ending reminders already sent: ["<listingEndsAt day>:<daysLeft>"].
+  reminders            Json?
   createdAt            DateTime  @default(now()) @map("created_at")
   updatedAt            DateTime  @updatedAt @map("updated_at")
 
@@ -3313,6 +3325,19 @@ model BillingOrder {
   status         String    @db.VarChar(10)
   expiresAt      DateTime  @map("expires_at")
   idempotencyKey String?   @map("idempotency_key") @db.VarChar(64)
+  /// Apple In-App Purchase: the appAccountToken given to StoreKit, and the App Store product bought.
+  appAccountToken String?  @unique @map("app_account_token") @db.Char(36)
+  storeProductId String?   @map("store_product_id") @db.VarChar(150)
+  /// Play base plan bought (Android).
+  storeBasePlanId String?  @map("store_base_plan_id") @db.VarChar(63)
+  /// WEB | ANDROID | IOS: which price list priced this order.
+  channel        String    @default("WEB") @db.VarChar(8)
+  /// Android user choice billing: token from Google's choice screen when the user picked Razorpay
+  /// (reported to Google with externaltransactions.create). Never logged.
+  externalTransactionToken String? @map("external_transaction_token") @db.Text
+  /// Reported to Google (external transaction) at / attempts.
+  externalReportedAt DateTime? @map("external_reported_at")
+  externalReportAttempts Int    @default(0) @map("external_report_attempts")
   paidAt         DateTime? @map("paid_at")
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
@@ -3340,12 +3365,27 @@ model BillingPayment {
   capturedAt       DateTime? @map("captured_at")
   rawStatus        String?   @map("raw_status") @db.VarChar(30)
   failureReason    String?   @map("failure_reason") @db.VarChar(200)
+  /// Apple: the original transaction id (gatewayPaymentId holds the transaction id).
+  originalTransactionId String? @map("original_transaction_id") @db.VarChar(64)
+  /// Currency the store charged (Apple can report a non INR currency).
+  currency         String?   @db.VarChar(3)
+  /// Apple: Sandbox | Production.
+  environment      String?   @db.VarChar(12)
+  /// Store commission (Apple / Google, or Google's service fee on Razorpay picked on the choice screen).
+  feePaise         BigInt    @default(0) @map("fee_paise")
+  /// Google Play purchase token (needed to acknowledge) and its SHA-256 (unique, for lookups). Never logged.
+  purchaseToken     String?  @map("purchase_token") @db.Text
+  purchaseTokenHash String?  @unique @map("purchase_token_hash") @db.Char(64)
+  /// Google Play: acknowledged on the server (unacknowledged purchases are refunded by Google after 3 days).
+  acknowledgedAt    DateTime? @map("acknowledged_at")
+  ackAttempts       Int      @default(0) @map("ack_attempts")
   createdAt        DateTime  @default(now()) @map("created_at")
 
   order   BillingOrder    @relation(fields: [orderId], references: [id])
   refunds BillingRefund[]
 
   @@index([status, createdAt])
+  @@index([originalTransactionId])
   @@map("billing_payments")
 }
 
@@ -3359,6 +3399,9 @@ model BillingRefund {
   status          String    @db.VarChar(10)
   requestedById   String?   @map("requested_by_id") @db.Char(36)
   processedAt     DateTime? @map("processed_at")
+  /// Razorpay refund of an Android user choice order: reported to Google (refundexternaltransaction).
+  externalReportedAt DateTime? @map("external_reported_at")
+  externalReportAttempts Int    @default(0) @map("external_report_attempts")
   createdAt       DateTime  @default(now()) @map("created_at")
 
   payment BillingPayment @relation(fields: [paymentId], references: [id])
@@ -3399,6 +3442,26 @@ model BillingInvoiceCounter {
   lastSequence  Int    @default(0) @map("last_sequence")
 
   @@map("billing_invoice_counters")
+}
+
+/// App Store (and later Play) product ids for each plan period. A period without an active product isn't sold on that store.
+model PlanPeriodStoreProduct {
+  id           String   @id @default(uuid()) @db.Char(36)
+  planCode     String   @map("plan_code") @db.VarChar(30)
+  periodMonths Int      @map("period_months")
+  /// GOOGLE (Android, Play Billing) | APPLE (iOS)
+  platform     String   @db.VarChar(10)
+  /// Play: subscription product id (one per plan, e.g. "starter"); Apple: product id per period.
+  productId    String   @map("product_id") @db.VarChar(150)
+  /// Play: prepaid base plan id per period (e.g. "prepaid-12m"); "" for Apple.
+  basePlanId   String   @default("") @map("base_plan_id") @db.VarChar(63)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@unique([planCode, periodMonths, platform])
+  @@unique([platform, productId, basePlanId])
+  @@map("plan_period_store_products")
 }
 
 model BillingWebhookEvent {
@@ -3458,6 +3521,9 @@ model BillingCoupon {
   firstPurchaseOnly     Boolean   @default(false) @map("first_purchase_only")
   /// Counts RESERVED + REDEEMED (row locked when reserving).
   redemptionsCount      Int       @default(0) @map("redemptions_count")
+  /// Picture sent with the "offer for you" notification (stored file key).
+  imageKey              String?   @map("image_key") @db.VarChar(255)
+  imageMime             String?   @map("image_mime") @db.VarChar(50)
   createdById           String    @map("created_by_id") @db.Char(36)
   approvedById          String?   @map("approved_by_id") @db.Char(36)
   approvedAt            DateTime? @map("approved_at")
@@ -3567,4 +3633,49 @@ model BillingAuditLog {
   @@index([staffUserId, createdAt])
   @@index([createdAt])
   @@map("billing_audit_log")
+}
+
+/// "Delete my account" requests from the public page saferenttechnologies.com/delete-account (people who
+/// can't sign in). Staff confirm the person (call the number) before completing. When DONE / REJECTED the
+/// contact details are reduced to the last 4 digits.
+model AccountDeletionRequest {
+  id          String    @id @default(uuid()) @db.Char(36)
+  phone       String    @db.VarChar(20)
+  email       String?   @db.VarChar(254)
+  name        String?   @db.VarChar(120)
+  reason      String?   @db.VarChar(500)
+  /// The account with this phone number when the request came in (null = no account found).
+  userId      String?   @map("user_id") @db.Char(36)
+  /// PENDING, IN_PROGRESS, DONE, REJECTED
+  status      String    @default("PENDING") @db.VarChar(12)
+  note        String?   @db.VarChar(500)
+  handledById String?   @map("handled_by_id") @db.Char(36)
+  handledAt   DateTime? @map("handled_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@map("account_deletion_requests")
+}
+
+/// Price list per sales channel (WEB / ANDROID / IOS) for a plan period, before GST. WEB defaults to the
+/// plan version's prices; a row sets another price or switches the period off on that channel.
+/// The store price (Play Console / App Store Connect) must be set to match: price + GST.
+model PlanPeriodPrice {
+  id            String   @id @default(uuid()) @db.Char(36)
+  planCode      String   @map("plan_code") @db.VarChar(30)
+  periodMonths  Int      @map("period_months")
+  channel       String   @db.VarChar(8)
+  pricePaise    Int      @map("price_paise")
+  /// null = computed from the channel's own prices.
+  savePercent   Int?     @map("save_percent")
+  active        Boolean  @default(true)
+  effectiveFrom DateTime @default(now()) @map("effective_from")
+  createdById   String?  @map("created_by_id") @db.Char(36)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@unique([planCode, periodMonths, channel, effectiveFrom], map: "plan_period_prices_plan_period_channel_from_key")
+  @@index([planCode, channel])
+  @@map("plan_period_prices")
 }

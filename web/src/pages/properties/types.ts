@@ -6,7 +6,7 @@ export const PUBLICATION_STATUSES = ["DRAFT", "PENDING_VERIFICATION", "APPROVED"
 export const ACTIVE_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED", "ARCHIVED"] as const;
 export const AVAILABILITY = ["AVAILABLE", "OCCUPIED", "RESERVED", "UNDER_MAINTENANCE", "NOT_AVAILABLE"] as const;
 
-export type FieldType = "text" | "textarea" | "integer" | "decimal" | "money" | "boolean" | "disclosure" | "select" | "date";
+export type FieldType = "text" | "textarea" | "integer" | "decimal" | "money" | "boolean" | "disclosure" | "select" | "multiselect" | "date";
 
 export interface FieldDef {
   key: string;
@@ -19,6 +19,19 @@ export interface FieldDef {
   maxLength?: number;
   help?: string;
   requiredWhen?: { field: string; equals: string };
+  /** Shown only when another field has this value (e.g. meals when food is provided). */
+  visibleWhen?: { field: string; equals: string };
+  placeholder?: string;
+}
+
+/** Amenity catalogue item (GET /amenities). */
+export interface AmenityItem {
+  key: string;
+  label: string;
+  categories: string[];
+  /** BUILDING = common, UNIT = inside a flat / house / shop, PG_ROOM = inside a PG room. */
+  scope: "BUILDING" | "UNIT" | "PG_ROOM";
+  propertyTypes: string[] | null;
 }
 
 export interface PropertyTypeDef {

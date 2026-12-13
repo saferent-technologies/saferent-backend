@@ -22,7 +22,7 @@ import { request } from "@/services/api";
 import type { Paged } from "@/types/auth";
 import { errorMessage } from "@/utils/errors";
 import { formatDate, formatMoney, labelize, toOptions } from "@/utils/format";
-import { CompletenessMeter, CostBreakdownView, Facts, ValueText } from "../properties/components";
+import { BenefitsList, CompletenessMeter, CostBreakdownView, Facts, ValueText } from "../properties/components";
 import { savePendingReturn } from "@/routes/pendingReturn";
 import { PATHS } from "@/utils/constants";
 import { rentRange, type CostBreakdown, type Disclosure, type PublicListing } from "../properties/types";
@@ -131,7 +131,7 @@ interface PublicUnit {
   availableFrom: string | null;
   availabilityStatus: string;
   attributes: Record<string, unknown>;
-  pricing: { breakdown?: CostBreakdown } | null;
+  pricing: { breakdown?: CostBreakdown; benefits?: string[] } | null;
   /** The flat's own amenities (the building's common ones are on the listing). */
   amenities?: Array<{ key: string; label: string; status: Disclosure }>;
   /** Approved photos of this flat. */
@@ -161,7 +161,7 @@ interface PublicDetail {
   utilities: Record<string, unknown> | null;
   policy: Record<string, unknown> | null;
   amenities: Array<{ key: string; label: string; status: Disclosure }>;
-  pricing: { breakdown?: CostBreakdown } | null;
+  pricing: { breakdown?: CostBreakdown; benefits?: string[] } | null;
   images: Array<{ id: string; category: string; unitId?: string | null }>;
 }
 
@@ -291,6 +291,7 @@ export function ListingPage({ mode = "app" }: { mode?: BrowseMode }) {
                         {[u.bedrooms !== null && `${u.bedrooms} bed`, u.bathrooms !== null && `${u.bathrooms} bath`, u.builtUpArea && `${Number(u.builtUpArea)} sq ft`, labelize(u.furnishing), u.floorNumber !== null && `Floor ${u.floorNumber}`, u.availableFrom && `from ${formatDate(u.availableFrom)}`].filter(Boolean).join(" · ")}
                       </p>
                       {u.pricing?.breakdown && <div className="mt-3"><CostBreakdownView breakdown={u.pricing.breakdown} /></div>}
+                      {(u.pricing?.benefits ?? []).length > 0 && JSON.stringify(u.pricing!.benefits) !== JSON.stringify(p.pricing?.benefits ?? []) && <div className="mt-3"><BenefitsList benefits={u.pricing!.benefits} /></div>}
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         {mine && <span className="text-sm">Your application: <StatusBadge status={mine.status} /></span>}
                         {canApply && !mine && u.availabilityStatus === "AVAILABLE" && <Button size="sm" leftIcon={<Send className="size-4" />} onClick={() => setApply({ unitId: u.id, label: u.unitNumber ?? u.code })}>Apply for this unit</Button>}
@@ -387,6 +388,11 @@ export function ListingPage({ mode = "app" }: { mode?: BrowseMode }) {
             <section className="card p-5">
               <h2 className="mb-3 font-semibold">Costs</h2>
               <CostBreakdownView breakdown={p.pricing.breakdown} />
+            </section>
+          )}
+          {(p.pricing?.benefits ?? []).length > 0 && (
+            <section className="card p-5">
+              <BenefitsList benefits={p.pricing!.benefits} />
             </section>
           )}
           <section className="card p-5">
@@ -567,6 +573,7 @@ function FlatSection({
         ) : (
           <p className="mt-3 text-sm text-warning">Rent not disclosed for this {word.toLowerCase()}.</p>
         )}
+        {((flat.pricing as { benefits?: string[] } | null)?.benefits ?? []).length > 0 && <div className="mt-3"><BenefitsList benefits={(flat.pricing as { benefits?: string[] }).benefits} /></div>}
         {(flat.amenities ?? []).length > 0 && (
           <div className="mt-4">
             <h3 className="mb-2 text-sm font-semibold">In this {word.toLowerCase()}</h3>

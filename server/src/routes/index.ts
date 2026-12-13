@@ -63,6 +63,7 @@ import * as rooms from "../properties/controllers/room.controller";
 import * as units from "../properties/controllers/unit.controller";
 import { writeLimit } from "../middleware/writeLimit";
 import { publicLimit } from "../middleware/publicLimit";
+import * as accountDeletion from "../controllers/accountDeletion.controller";
 
 /**
  * SafeRent API. Every business route is wrapped in `p(...)`:
@@ -86,6 +87,7 @@ api.get("/public/images/:imageId", publicPhotos, publicSite.getPublicImage);
 api.get("/public/kyc-tutorials/:id/file", publicPhotos, kycAdmin.tutorialFile);
 api.get("/public/videos/:videoId", publicPhotos, videos.getPublicVideo);
 api.get("/public/videos/:videoId/thumbnail", publicPhotos, videos.getPublicVideoThumbnail);
+api.post("/public/account-deletion-requests", publicLimit(10, 60 * 60_000), accountDeletion.publicRequest);
 
 /* ─── App configuration (public, no login): what the Android app needs before / without signing in ─── */
 api.get("/app/config", verifyAppCheck, appCfg.getPublicConfig);
@@ -146,6 +148,12 @@ api.patch("/users/:id", p("users.manage"), users.updateUser);
 api.post("/users/:id/status", p("users.deactivate"), users.setUserStatus);
 api.delete("/users/:id", p("users.delete"), users.deleteUser);
 api.post("/users/:id/restore", p("users.delete"), users.restoreUser);
+// Account deletion: self service (Apple / Google requirement) and the public request form.
+api.delete("/me", p(), accountDeletion.deleteMe);
+api.get("/me/deletion-check", p(), accountDeletion.deletionCheck);
+api.get("/admin/account-deletion-requests", p("users.delete"), accountDeletion.adminList);
+api.patch("/admin/account-deletion-requests/:id", p("users.delete"), accountDeletion.adminUpdate);
+api.post("/admin/account-deletion-requests/:id/complete", p("users.delete"), accountDeletion.adminComplete);
 api.post("/users/:id/revoke-sessions", p("users.manage"), users.revokeSessions);
 api.post("/users/:id/reset-profile", p("users.manage"), users.resetProfile);
 api.post("/users/:id/role", p("roles.manage"), users.assignRole);
@@ -339,6 +347,15 @@ api.post("/billing/checkout", p(), billing.checkout);
 api.post("/billing/checkout/:id/verify", p(), billing.verify);
 api.get("/billing/orders/:id", p(), billing.orderStatus);
 api.get("/billing/me", p(), billing.getMe);
+api.post("/billing/apple/intent", p(), billing.appleIntent);
+api.post("/billing/apple/verify", p(), billing.appleVerify);
+// App Store Server Notifications V2 (public URL in App Store Connect; signed by Apple).
+api.post("/billing/apple/notifications", billing.appleNotifications);
+api.post("/billing/google/intent", p(), billing.googleIntent);
+api.post("/billing/google/verify", p(), billing.googleVerify);
+api.post("/billing/google/alternative", p(), billing.googleAlt);
+// Real time developer notifications (Pub/Sub push subscription, OIDC token checked in the handler).
+api.post("/billing/google/rtdn", billing.googleRtdnHook);
 api.get("/billing/plans", p(), billing.getPlans);
 api.get("/billing/history", p(), billing.getHistory);
 api.get("/billing/invoices/:id/pdf", p(), billing.invoicePdf);
@@ -358,6 +375,9 @@ api.get(`${B}/dashboard`, p("billing.view"), billingAdmin.dashboard);
 api.get(`${B}/plans`, p("billing.view"), billingAdmin.plans);
 api.post(`${B}/plans`, p("billing.plans.manage"), billingAdmin.createPlan);
 api.put(`${B}/plans/:code`, p("billing.plans.manage"), billingAdmin.savePlan);
+api.put(`${B}/plans/:code/channels`, p("billing.plans.manage"), billingAdmin.saveChannels);
+api.get(`${B}/plans/google-prices`, p("billing.plans.manage"), billingAdmin.googlePrices);
+api.get(`${B}/google-report`, p("billing.view"), billingAdmin.googleReport);
 api.put(`${B}/addons/:code`, p("billing.plans.manage"), billingAdmin.saveAddon);
 api.get(`${B}/coupons`, p(), requireAnyPermission("billing.coupons.manage", "billing.coupons.approve"), billingAdmin.coupons);
 api.get(`${B}/coupons/:id`, p(), requireAnyPermission("billing.coupons.manage", "billing.coupons.approve"), billingAdmin.coupon);
@@ -389,6 +409,8 @@ api.post(`${B}/reconcile`, p("billing.settings.manage"), billingAdmin.runReconci
 api.get(`${B}/settings`, p("billing.view"), billingAdmin.settings);
 api.put(`${B}/settings`, p("billing.settings.manage"), billingAdmin.saveSettings);
 api.put(`${B}/settings/razorpay`, p("billing.settings.manage"), billingAdmin.saveRazorpay);
+api.put(`${B}/settings/apple`, p("billing.settings.manage"), billingAdmin.saveAppleKeys);
+api.put(`${B}/settings/google`, p("billing.settings.manage"), billingAdmin.saveGoogleKey);
 api.delete(`${B}/settings/razorpay`, p("billing.settings.manage"), billingAdmin.clearRazorpay);
 api.get(`${B}/audit`, p("billing.audit.view"), billingAdmin.audit);
 /* Add money to wallet (only gateways an admin switched ON and that are configured). */

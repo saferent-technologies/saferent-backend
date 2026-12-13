@@ -124,6 +124,30 @@ Errors:
 { "success": false, "message": "This property was changed by someone else. Reload and try again.", "errorCode": "CONFLICT", "reason": "VERSION_CONFLICT", "data": null }
 ```
 
+### Field types, benefits, PG fields, amenity scopes (Dec 2026)
+
+- **Field types** in `buildingFields` / `unitFields`: `text`, `textarea`, `integer`, `decimal`, `money`,
+  `boolean`, `disclosure` (YES / NO / NOT_APPLICABLE / NOT_DISCLOSED), `select`, **`multiselect`** (array of
+  option values; `[]` clears), `date`. A field with **`visibleWhen: { field, equals }`** is shown and
+  asked only when that other field has that value; hidden fields are never required.
+- **Benefits:** `PUT …/pricing` and unit pricing accept `"benefits": string[]` (max 10, each 1 to 100
+  characters, trimmed, no duplicates ignoring case; `[]` clears). Returned as `pricing.benefits` (always
+  an array). A flat without its own list shows the building's. Shown on the public listing as "Benefits".
+- **Advance rent:** `advanceRentMonths` is no longer asked (the security deposit is the advance). It is
+  still accepted from older apps and old values are still returned.
+- **PG / hostel building fields:** `name`, `pgFor` (BOYS / GIRLS / CO_LIVING, required), `totalFloors`,
+  `totalUnits` (rooms), `totalBedCapacity`, `foodProvided`, `mealsIncluded` (multiselect BREAKFAST /
+  LUNCH / DINNER, when food is provided), `foodType` (VEG / NON_VEG / BOTH, when food is provided),
+  `foodChargesIncluded`, `foodChargesMonthly` (money, when food charges are not included), `laundry`
+  (INCLUDED / PAID / NOT_AVAILABLE), `housekeeping` (DAILY / ALTERNATE_DAYS / WEEKLY / NOT_AVAILABLE),
+  `gateClosingTime` (text), `wardenOnSite`, `cctv`, `minimumStayMonths` (0 to 24). No flat fields.
+  Old keys (`pgType`, `foodAvailable`, `cctvAvailable`, …) were copied to the new ones by the migration,
+  stay readable, and are ignored when an old app sends them.
+- **Amenities:** each catalogue item has `scope` (`BUILDING`, `UNIT`, `PG_ROOM`) and `propertyTypes`
+  (types it applies to). PG / hostel items: Meals, Laundry, Housekeeping, Wi-Fi, Power backup, Common TV
+  (building), Hot water, Study table, Cupboard per bed (room). Generic items a PG has its own version of
+  are not offered to PGs (ignored if an old app sends them).
+
 ## 6. Role-permission matrix (property management)
 
 | Capability | Super Admin | Admin | Property Manager | Landlord | Agent | Moderator | Tenant |

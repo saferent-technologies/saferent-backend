@@ -1,3 +1,5 @@
+import { seedStoreChannels } from "../services/billing/storeSeed";
+import { googlePriceCheck } from "../services/billing/google";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { REASONS } from "../config/constants";
@@ -46,13 +48,40 @@ export async function plans(_req: Request, res: Response) {
 export async function savePlan(req: Request, res: Response) {
   const code = String(req.params.code).toUpperCase().slice(0, 30);
   const out = await run(() => admin.savePlan(me(req).id, code, parseInput(admin.planEditSchema, req.body)));
+  // New periods get their Android / iOS setup (store ids + prices) so the apps show them.
+  await seedStoreChannels().catch(() => console.error("[billing] store channel setup failed"));
   res.locals.message = out.newVersion ? `Saved as version ${out.version}. Current subscribers keep their price until they renew.` : "Plan saved";
   res.json(out);
 }
 export async function createPlan(req: Request, res: Response) {
   const out = await run(() => admin.createPlan(me(req).id, parseInput(admin.planCreateSchema, req.body)));
+  await seedStoreChannels().catch(() => console.error("[billing] store channel setup failed"));
   res.locals.message = "Plan created";
   res.status(201).json(out);
+}
+export async function saveChannels(req: Request, res: Response) {
+  const code = String(req.params.code).toUpperCase().slice(0, 30);
+  await run(() => admin.saveChannels(me(req).id, code, parseInput(admin.channelsSchema, req.body)));
+  res.locals.message = "Prices and store ids saved";
+  res.json({ ok: true });
+}
+/** GET /admin/billing/plans/google-prices: Play base plan prices (IN) for the mismatch badge. */
+export async function googlePrices(_req: Request, res: Response) {
+  res.json(await googlePriceCheck());
+}
+export async function googleReport(req: Request, res: Response) {
+  const month = typeof req.query.month === "string" ? req.query.month : new Date().toISOString().slice(0, 7);
+  res.json(await run(() => admin.googleReport(month)));
+}
+export async function saveGoogleKey(req: Request, res: Response) {
+  const out = await run(() => admin.saveGoogleKey(me(req).id, parseInput(admin.googleKeySchema, req.body)));
+  res.locals.message = "Google Play key saved";
+  res.json(out);
+}
+export async function saveAppleKeys(req: Request, res: Response) {
+  const out = await run(() => admin.saveAppleKeys(me(req).id, parseInput(admin.appleKeysSchema, req.body)));
+  res.locals.message = "App Store Connect key saved";
+  res.json(out);
 }
 export async function saveAddon(req: Request, res: Response) {
   const code = String(req.params.code).toUpperCase().slice(0, 40);

@@ -1,3 +1,4 @@
+import { paidThroughLabel } from "../../lib/billing/channels";
 import type { BillingInvoice, Prisma } from "@prisma/client";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -76,6 +77,7 @@ export async function renderInvoicePdf(invoiceId: string): Promise<string> {
     ...(num(inv.igstPaise) ? [{ kind: "row" as const, label: `IGST ${s.gst_percent}%`, value: rupees(num(inv.igstPaise)) }] : [{ kind: "row" as const, label: `CGST ${s.gst_percent / 2}%`, value: rupees(num(inv.cgstPaise)) }, { kind: "row" as const, label: `SGST ${s.gst_percent / 2}%`, value: rupees(num(inv.sgstPaise)) }]),
     { kind: "rule" },
     { kind: "row", label: "Total paid", value: rupees(num(inv.totalPaise)) },
+    { kind: "row", label: "Paid through", value: paidThroughLabel(order.channel, order.gateway) },
     { kind: "gap", height: 16 },
     { kind: "text", text: "This is a computer generated invoice and needs no signature.", size: 8 },
   ];

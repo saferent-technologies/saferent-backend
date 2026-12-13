@@ -16,7 +16,7 @@ export const documentUrl = (id: string) => `/api/v1/files/documents/${id}`;
 type Pricing = PropertyAggregate["pricing"][number];
 type Utility = PropertyAggregate["utilities"][number];
 
-const INHERITED_TERMS = ["advanceRentMonths", "rentDueDay", "lateFeePolicy", "lockInPeriodMonths", "noticePeriodDays", "rentIncreasePolicy", "agreementCharges", "refundPolicy", "otherTerms"] as const;
+const INHERITED_TERMS = ["benefits", "advanceRentMonths", "rentDueDay", "lateFeePolicy", "lockInPeriodMonths", "noticePeriodDays", "rentIncreasePolicy", "agreementCharges", "refundPolicy", "otherTerms"] as const;
 
 /**
  * Apartments: what a flat costs = the flat's own rent / deposit (and its own charges) + the building's
@@ -39,14 +39,17 @@ function flatPricing(unit: Pricing | undefined, common: Pricing | undefined): Pr
 function roomPricing(room: { rentPerBed: unknown; securityDeposit: unknown }, common: Pricing | undefined, utility: Utility | undefined) {
   const base = { ...(common ?? {}), monthlyRent: room.rentPerBed ?? null, securityDeposit: room.securityDeposit ?? null } as unknown as Pricing;
   const charges = (common?.charges ?? []) as unknown as ChargeLike[];
-  return { monthlyRent: room.rentPerBed ?? null, securityDeposit: room.securityDeposit ?? null, depositUsableAsRent: common?.depositUsableAsRent ?? false, charges: common?.charges ?? [], breakdown: costBreakdown(base, charges, utility ?? null) };
+  return { monthlyRent: room.rentPerBed ?? null, securityDeposit: room.securityDeposit ?? null, depositUsableAsRent: common?.depositUsableAsRent ?? false, benefits: benefitsOf(common), charges: common?.charges ?? [], breakdown: costBreakdown(base, charges, utility ?? null) };
 }
+
+const benefitsOf = (p: { benefits?: unknown } | undefined | null): string[] => (Array.isArray(p?.benefits) ? (p!.benefits as string[]) : []);
 
 function presentPricing(p: Pricing | undefined, utility: Utility | undefined) {
   if (!p) return null;
   const { charges, ...rest } = p;
   return {
     ...rest,
+    benefits: benefitsOf(p),
     depositUsableAsRent: rest.depositUsableAsRent ?? false,
     charges,
     breakdown: costBreakdown(p, charges as unknown as ChargeLike[], utility ?? null),

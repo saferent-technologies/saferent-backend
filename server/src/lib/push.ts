@@ -40,7 +40,8 @@ export async function sendPush(
             notification: { title: msg.title.slice(0, 150), body: msg.body.slice(0, 500) },
             data,
             android: { priority: "high", notification: { channelId: "saferent_default", sound: "default" } },
-            apns: { payload: { aps: { sound: "default" } } },
+            // iOS: explicit alert + sound; the data keys stay at the top level.
+            apns: { payload: { aps: { alert: { title: msg.title.slice(0, 150), body: msg.body.slice(0, 500) }, sound: "default" } } },
           },
     );
     const dead = result.responses.map((r, i) => (!r.success && r.error && DEAD_TOKEN.has(r.error.code) ? tokens[i] : null)).filter((t): t is string => !!t);

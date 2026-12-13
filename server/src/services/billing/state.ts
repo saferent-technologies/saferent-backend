@@ -70,6 +70,9 @@ export function subState(s: SubscriptionRow): SubscriptionState {
     status: s.status as SubscriptionState["status"],
     unitLimit: s.version.unitLimit,
     features: s.version.features as FeatureMap,
+    endsAt: s.endsAt,
+    graceEndsAt: s.graceEndsAt,
+    cancelAtPeriodEnd: s.cancelAtPeriodEnd,
   };
 }
 

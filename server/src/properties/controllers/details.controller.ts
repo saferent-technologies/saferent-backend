@@ -1,5 +1,5 @@
 import { pricedPerRoom, pricedPerUnit, propertyTypeDef } from "../catalog";
-import type { Prisma, Property } from "@prisma/client";
+import { Prisma, type Property } from "@prisma/client";
 import type { Request, Response } from "express";
 import { REASONS } from "../../config/constants";
 import { fail } from "../../lib/errors";
@@ -121,6 +121,9 @@ export async function putAmenities(req: Request, res: Response): Promise<void> {
     const def = catalog.find((c) => c.key === item.key);
     if (!def) fail("invalid-argument", REASONS.INVALID_INPUT, `Unknown amenity: ${item.key}`);
     if (!(def.categories as string[]).includes(category)) fail("invalid-argument", REASONS.INVALID_INPUT, `${def.label} does not apply to ${category.toLowerCase()} properties.`);
+    // Not offered for this type any more (e.g. a PG has its own Wi-Fi item): ignored, so older apps keep working.
+    const types = def.propertyTypes as string[] | null;
+    if (types && !types.includes(property.propertyTypeKey)) continue;
     if (seen.has(def.key)) continue;
     seen.add(def.key);
     rows.push({ propertyId: property.id, scopeKey, unitId, key: def.key, label: def.label, status: item.status, notes: item.notes ?? null });
@@ -162,8 +165,10 @@ export async function savePricing(tx: Tx, req: Request, property: Property, unit
   }
   const scopeKey = unitId ?? PROPERTY_SCOPE;
   const current = await tx.propertyPricing.findUnique({ where: { propertyId_scopeKey: { propertyId: property.id, scopeKey } }, include: { charges: true } });
-  const { charges, salePrice: _sale, ...core } = input;
+  const { charges, salePrice: _sale, benefits, ...rest } = input;
   void _sale;
+  // benefits: not sent → untouched; [] → cleared (a flat then shows the building's list).
+  const core = { ...rest, ...(benefits !== undefined ? { benefits: benefits.length ? benefits.map((b) => b.replace(/\s+/g, " ")) : Prisma.DbNull } : {}) };
   const row = await tx.propertyPricing.upsert({
     where: { propertyId_scopeKey: { propertyId: property.id, scopeKey } },
     create: { ...(core as Prisma.PropertyPricingUncheckedCreateInput), propertyId: property.id, unitId, scopeKey },
@@ -206,7 +211,7 @@ async function pricingResponse(propertyId: string, scopeKey: string) {
   ]);
   // depositUsableAsRent: a flat without its own setting follows the building; default false.
   const building = scopeKey === PROPERTY_SCOPE ? null : await prisma.propertyPricing.findUnique({ where: { propertyId_scopeKey: { propertyId, scopeKey: PROPERTY_SCOPE } }, select: { depositUsableAsRent: true } });
-  const out = pricing ? { ...pricing, depositUsableAsRent: pricing.depositUsableAsRent ?? building?.depositUsableAsRent ?? false } : null;
+  const out = pricing ? { ...pricing, benefits: Array.isArray(pricing.benefits) ? (pricing.benefits as string[]) : [], depositUsableAsRent: pricing.depositUsableAsRent ?? building?.depositUsableAsRent ?? false } : null;
   return { pricing: out, breakdown: pricing ? costBreakdown(pricing, pricing.charges as unknown as ChargeLike[], utility) : null };
 }
 

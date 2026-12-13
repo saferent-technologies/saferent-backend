@@ -354,7 +354,10 @@ export const pricingSchema = z
     /** Removed — SafeRent lists rentals only. Sent anyway → 400 field issue. */
     salePrice: z.unknown().optional(),
     securityDeposit: optMoney,
+    /** Not asked any more (the security deposit is the advance). Still accepted from older apps. */
     advanceRentMonths: optInt(0, 24),
+    /** Short benefits shown on the listing ("No brokerage", "Free Wi-Fi" …). [] clears them. */
+    benefits: z.array(z.string().trim().min(1, "A benefit can't be empty.").max(100, "Keep each benefit within 100 characters.")).max(10, "Add up to 10 benefits.").optional(),
     rentDueDay: optInt(1, 28),
     lateFeePolicy: optText(500),
     lockInPeriodMonths: optInt(0, 120),
@@ -375,6 +378,12 @@ export const pricingSchema = z
     if (p.salePrice !== undefined) ctx.addIssue({ code: "custom", path: ["salePrice"], message: "SafeRent is for rentals only. Set the monthly rent instead." });
     if (p.monthlyRent !== null && p.monthlyRent !== undefined && Number(p.monthlyRent) <= 0) ctx.addIssue({ code: "custom", path: ["monthlyRent"], message: "Monthly rent must be more than zero." });
     if (p.agreementCharges && p.agreementChargesPaidBy === "NOT_APPLICABLE") ctx.addIssue({ code: "custom", path: ["agreementChargesPaidBy"], message: "Say who pays the agreement charges." });
+    const seenBenefit = new Set<string>();
+    (p.benefits ?? []).forEach((b, i) => {
+      const k = b.toLowerCase().replace(/\s+/g, " ");
+      if (seenBenefit.has(k)) ctx.addIssue({ code: "custom", path: ["benefits", i], message: `"${b}" is listed twice.` });
+      seenBenefit.add(k);
+    });
     const seen = new Set<string>();
     (p.charges ?? []).forEach((c, i) => {
       const key = `${c.kind}:${(c.label ?? c.kind).toLowerCase()}`;

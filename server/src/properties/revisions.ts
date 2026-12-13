@@ -113,11 +113,11 @@ async function cloneToDraft(tx: Tx, liveId: string): Promise<Property> {
     await tx.propertyAmenity.create({ data: { ...rest, propertyId: draft.id, scopeKey: key, unitId: unitId ? unitMap.get(unitId)! : null } });
   }
   for (const pr of pricing) {
-    const { id: _i, propertyId: _p, unitId, scopeKey, updatedAt: _a, charges, ...rest } = pr;
+    const { id: _i, propertyId: _p, unitId, scopeKey, updatedAt: _a, charges, benefits, ...rest } = pr;
     void _i, void _p, void _a;
     const key = scopeOf(scopeKey, unitId);
     if (!key) continue;
-    const c = await tx.propertyPricing.create({ data: { ...rest, propertyId: draft.id, scopeKey: key, unitId: unitId ? unitMap.get(unitId)! : null } });
+    const c = await tx.propertyPricing.create({ data: { ...rest, benefits: jsonOrNull(benefits), propertyId: draft.id, scopeKey: key, unitId: unitId ? unitMap.get(unitId)! : null } });
     if (charges.length) await tx.pricingCharge.createMany({ data: charges.map(({ id: _x, pricingId: _y, ...ch }) => ({ ...ch, pricingId: c.id })) });
   }
   return draft;

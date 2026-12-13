@@ -1,7 +1,9 @@
 /** Shared building blocks for the property screens (dynamic forms, disclosure values, completeness, costs). */
-import { CircleAlert, CircleCheck, Info } from "lucide-react";
-import type { ReactNode } from "react";
+import { Check, CircleAlert, CircleCheck, Info, X } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Checkbox } from "@/components/ui/Checkbox";
 import { Select, Textarea } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { cn } from "@/utils/cn";
@@ -21,6 +23,7 @@ export type Values = Record<string, unknown>;
 
 /** Converts a form value back to what the API expects (numbers for numeric fields, null for empty). */
 export function toApiValue(def: FieldDef, raw: unknown): unknown {
+  if (def.type === "multiselect") return Array.isArray(raw) ? raw : [];
   if (raw === "" || raw === undefined) return null;
   if (def.type === "integer") return Number.parseInt(String(raw), 10);
   if (def.type === "decimal" || def.type === "money") return String(raw);
@@ -29,7 +32,11 @@ export function toApiValue(def: FieldDef, raw: unknown): unknown {
 
 export function toApiValues(defs: FieldDef[], values: Values): Values {
   const out: Values = {};
-  for (const def of defs) if (def.key in values) out[def.key] = toApiValue(def, values[def.key]);
+  for (const def of defs) {
+    if (!(def.key in values)) continue;
+    // A field hidden by its condition (e.g. meals when food isn't provided) is cleared.
+    out[def.key] = def.visibleWhen && values[def.visibleWhen.field] !== def.visibleWhen.equals ? (def.type === "multiselect" ? [] : null) : toApiValue(def, values[def.key]);
+  }
   return out;
 }
 
@@ -39,6 +46,21 @@ export function DynamicField({ def, value, onChange, error }: { def: FieldDef; v
   const hint = def.help ?? (typeof required === "string" ? required : undefined);
   const str = value === null || value === undefined ? "" : String(value);
   switch (def.type) {
+    case "multiselect": {
+      const list = Array.isArray(value) ? (value as string[]) : [];
+      return (
+        <fieldset>
+          <legend className="mb-1.5 block text-sm font-medium text-ink-2">{label}</legend>
+          <div className="flex flex-wrap gap-x-4">
+            {(def.options ?? []).map((o) => (
+              <Checkbox key={o} label={optionLabel(o)} checked={list.includes(o)} onChange={(e) => onChange(e.target.checked ? [...list, o] : list.filter((x) => x !== o))} />
+            ))}
+          </div>
+          {hint && <p className="mt-1 text-sm text-muted">{hint}</p>}
+          {error && <p role="alert" className="mt-1 text-sm text-danger">{error}</p>}
+        </fieldset>
+      );
+    }
     case "select":
     case "disclosure":
       return <Select label={label} hint={hint} error={error} placeholder="Choose…" options={(def.options ?? []).map((o) => ({ value: o, label: optionLabel(o) }))} value={str} onChange={(e) => onChange(e.target.value)} />;
@@ -53,8 +75,55 @@ export function DynamicField({ def, value, onChange, error }: { def: FieldDef; v
     case "boolean":
       return <Select label={label} hint={hint} error={error} placeholder="Choose…" options={[{ value: "true", label: "Yes" }, { value: "false", label: "No" }]} value={str} onChange={(e) => onChange(e.target.value === "" ? null : e.target.value === "true")} />;
     default:
-      return <Input label={label} hint={hint} error={error} value={str} maxLength={def.maxLength} onChange={(e) => onChange(e.target.value)} />;
+      return <Input label={label} hint={hint} error={error} value={str} maxLength={def.maxLength} placeholder={def.placeholder} onChange={(e) => onChange(e.target.value)} />;
   }
+}
+
+/** Shown only when its visibleWhen condition holds (hidden values aren't asked). */
+export const fieldVisible = (def: FieldDef, values: Values) => !def.visibleWhen || values[def.visibleWhen.field] === def.visibleWhen.equals;
+
+/** Benefits shown on the listing: up to 10 short lines, no duplicates. */
+export function BenefitsEditor({ value, onChange, inherited }: { value: string[]; onChange: (v: string[]) => void; inherited?: string[] }) {
+  const [text, setText] = useState("");
+  const add = () => {
+    const b = text.trim().replace(/\s+/g, " ");
+    if (!b || value.length >= 10 || value.some((x) => x.toLowerCase() === b.toLowerCase())) return;
+    onChange([...value, b.slice(0, 100)]);
+    setText("");
+  };
+  return (
+    <div>
+      <span className="mb-1.5 block text-sm font-medium text-ink-2">Benefits</span>
+      <div className="flex gap-2">
+        <Input aria-label="Add a benefit" placeholder="e.g. No brokerage, Free Wi-Fi, 24 hour water" maxLength={100} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+        <Button variant="secondary" disabled={!text.trim() || value.length >= 10} onClick={add}>Add</Button>
+      </div>
+      <p className="mt-1 text-xs text-muted">Up to 10, shown to tenants on the listing as "Benefits". {value.length}/10{!value.length && inherited?.length ? `. Empty: the building's benefits are shown (${inherited.join(", ")}).` : ""}</p>
+      {value.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {value.map((b) => (
+            <span key={b} className="inline-flex items-center gap-1 rounded-full bg-brand-bg px-2.5 py-1 text-xs text-brand-dark">
+              {b}
+              <button type="button" aria-label={`Remove ${b}`} onClick={() => onChange(value.filter((x) => x !== b))}><X className="size-3" /></button>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Benefits on the public listing. */
+export function BenefitsList({ benefits, title = "Benefits" }: { benefits?: string[] | null; title?: string }) {
+  if (!benefits?.length) return null;
+  return (
+    <div>
+      <h3 className="mb-2 text-sm font-semibold">{title}</h3>
+      <ul className="flex flex-wrap gap-1.5">
+        {benefits.map((b) => <li key={b} className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2.5 py-1 text-xs font-medium text-success"><Check className="size-3" />{b}</li>)}
+      </ul>
+    </div>
+  );
 }
 
 export function DynamicFields({ defs, values, onChange, columns = 2 }: { defs: FieldDef[]; values: Values; onChange: (key: string, v: unknown) => void; columns?: 2 | 3 }) {
@@ -62,6 +131,7 @@ export function DynamicFields({ defs, values, onChange, columns = 2 }: { defs: F
     <div className={cn("grid gap-4", columns === 3 ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2")}>
       {defs.map((def) => {
         if (def.requiredWhen && values[def.requiredWhen.field] !== def.requiredWhen.equals && !values[def.key]) return null;
+        if (!fieldVisible(def, values)) return null;
         return <DynamicField key={def.key} def={def} value={values[def.key]} onChange={(v) => onChange(def.key, v)} />;
       })}
     </div>

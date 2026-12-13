@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { KycSettingsPage } from "@/pages/admin/KycSettingsPage";
 import { AppKycReturnPage } from "@/pages/kyc/AppKycReturnPage";
 import { QrLandingPage } from "@/pages/public/QrLandingPage";
+import { DeleteAccountPage } from "@/pages/public/DeleteAccountPage";
+import { DeletionRequestsPage } from "@/pages/admin/DeletionRequestsPage";
 import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
 import { DashboardLayout } from "@/layouts/DashboardLayout";
 import { PropertyTypesPage } from "@/pages/admin/PropertyTypesPage";
@@ -38,7 +40,7 @@ import { OwnerVerificationPage } from "@/pages/admin/OwnerVerificationPage";
 import { AppConfigPage } from "@/pages/admin/AppConfigPage";
 import { BillingAdminPage } from "@/pages/billing/BillingAdminPage";
 import { LandlordBillingPage } from "@/pages/billing/BillingLandlords";
-import { MyPlanPage } from "@/pages/billing/MyPlanPage";
+import { BillingPlansPage, BillingSuccessPage, MyPlanPage } from "@/pages/billing/MyPlanPage";
 import { ApplicationsPage, LeasesPage, RentPage } from "@/pages/rentals/RentalsPages";
 import { SettingsPage } from "@/pages/settings/SettingsPage";
 import { PATHS } from "@/utils/constants";
@@ -74,6 +76,9 @@ const appPages: RouteObject[] = [
   { path: "/admin/billing", element: gate(["billing.view", "billing.coupons.manage", "billing.coupons.approve", "billing.invoices.manage", "billing.audit.view"], <BillingAdminPage />) },
   { path: "/admin/billing/landlords/:userId", element: gate(["billing.view"], <LandlordBillingPage />) },
   { path: "/billing", element: <RequireRole anyOf={["LANDLORD"]}><MyPlanPage /></RequireRole> },
+  { path: "/billing/plans", element: <RequireRole anyOf={["LANDLORD"]}><BillingPlansPage /></RequireRole> },
+  { path: "/billing/renew", element: <RequireRole anyOf={["LANDLORD"]}><BillingPlansPage renew /></RequireRole> },
+  { path: "/billing/success", element: <RequireRole anyOf={["LANDLORD"]}><BillingSuccessPage /></RequireRole> },
   { path: "/review-moderation", element: gate(["reviews.moderate"], <ReviewModerationPage />) },
   { path: PATHS.settings, element: <SettingsPage /> },
   { path: "/notifications", element: gate(["notifications.view"], <NotificationsPage />) },
@@ -101,6 +106,7 @@ const appPages: RouteObject[] = [
   { path: "/reports", element: gate(["reports.view"], <ReportsPage />) },
 
   { path: "/users", element: gate(["users.view", "payments.view", "rent.view", "wallet.adjust", "support.manage"], <UsersPage />) },
+  { path: "/users/deletion-requests", element: gate(["users.delete"], <DeletionRequestsPage />) },
   { path: "/users/:id", element: gate(["users.view", "payments.view", "rent.view", "wallet.adjust", "support.manage"], <UserDetailPage />) },
   { path: "/roles", element: gate(["roles.manage"], <RolesPage />) },
   { path: "/property-types", element: gate(["property_types.manage"], <PropertyTypesPage />) },
@@ -118,6 +124,7 @@ const router = createBrowserRouter([
       { path: PATHS.home, element: <HomePage /> },
       { path: PATHS.homes, element: <PublicContainer><BrowsePage mode="public" /></PublicContainer> },
       { path: `${PATHS.homes}/:id`, element: <PublicContainer><ListingPage mode="public" /></PublicContainer> },
+      { path: "/delete-account", element: <DeleteAccountPage /> },
     ],
   },
   /* Sign-in: customers by phone (/login), employees by email (/employee). */

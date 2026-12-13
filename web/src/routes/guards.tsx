@@ -4,7 +4,7 @@ import { FullScreenLoader } from "@/components/ui/FullScreenLoader";
 import { useAuth } from "@/hooks/useAuth";
 import { PATHS } from "@/utils/constants";
 import { pendingInvite, savePendingInvite } from "./pendingInvite";
-import { clearPendingReturn, pendingReturn } from "./pendingReturn";
+import { clearPendingReturn, pendingReturn, savePendingReturn } from "./pendingReturn";
 import { isEmployeePath, toCustomerPath, toEmployeePath, usePortal } from "./portal";
 
 /**
@@ -54,6 +54,8 @@ export function ProtectedRoute() {
   if (status === "initializing") return <FullScreenLoader />;
   // An invitation link opened while signed out: remember it and come back after sign-in / registration.
   if (status !== "authenticated" && location.pathname.startsWith("/invite/")) savePendingInvite(location.pathname);
+  // Billing links from SMS / WhatsApp / email (/billing/renew?plan=…): come back to them after sign-in.
+  if (status !== "authenticated" && location.pathname.startsWith("/billing")) savePendingReturn(location.pathname + location.search);
   if (status === "awaiting_second_factor") return <Navigate to={PATHS.verifyOtp} replace />;
   if (status === "registration_required") return <Navigate to={PATHS.register} replace />;
   // Signed out: employees go back to the employee sign-in, everyone else to the customer sign-in.
@@ -63,7 +65,7 @@ export function ProtectedRoute() {
   if (invite && location.pathname !== invite && !profile.mustChangePassword) return <Navigate to={invite} replace />;
   const back = pendingReturn();
   if (back && !profile.mustChangePassword) {
-    if (location.pathname === back) clearPendingReturn();
+    if (location.pathname + location.search === back || location.pathname === back) clearPendingReturn();
     else if (!employee) return <Navigate to={back} replace />;
   }
 

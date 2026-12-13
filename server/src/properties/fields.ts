@@ -61,6 +61,13 @@ function fieldSchema(def: FieldDef): z.ZodTypeAny {
       const options = def.options ?? [];
       return z.string().refine((v) => options.includes(v), { message: `${def.label}: choose one of ${options.join(", ")}.` });
     }
+    case "multiselect": {
+      const options = def.options ?? [];
+      return z
+        .array(z.string().refine((v) => options.includes(v), { message: `${def.label}: choose from ${options.join(", ")}.` }))
+        .max(options.length)
+        .transform((list) => options.filter((o) => list.includes(o))); // unique, in catalog order
+    }
   }
 }
 
@@ -72,13 +79,19 @@ export function fieldsSchema(defs: readonly FieldDef[]) {
 }
 
 export function isEmpty(value: unknown): boolean {
-  return value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+  return value === null || value === undefined || (typeof value === "string" && value.trim() === "") || (Array.isArray(value) && value.length === 0);
 }
 
-/** Labels of required fields that are still empty. */
+/** A field shown only when another one has a value (visibleWhen) is hidden otherwise. */
+export function isVisible(def: FieldDef, values: Record<string, unknown>): boolean {
+  return !def.visibleWhen || values[def.visibleWhen.field] === def.visibleWhen.equals;
+}
+
+/** Labels of required fields that are still empty (hidden fields are never required). */
 export function missingRequired(defs: readonly FieldDef[], values: Record<string, unknown>): string[] {
   const missing: string[] = [];
   for (const def of defs) {
+    if (!isVisible(def, values)) continue;
     const required = def.required || (def.requiredWhen && values[def.requiredWhen.field] === def.requiredWhen.equals);
     if (required && isEmpty(values[def.key])) missing.push(def.label);
   }
@@ -100,7 +113,7 @@ export function splitValues(values: Record<string, unknown>, columns: readonly s
 export function mergeAttributes(current: unknown, updates: Record<string, unknown>): Record<string, unknown> {
   const base = current && typeof current === "object" && !Array.isArray(current) ? { ...(current as Record<string, unknown>) } : {};
   for (const [key, value] of Object.entries(updates)) {
-    if (value === null) delete base[key];
+    if (value === null || (Array.isArray(value) && value.length === 0)) delete base[key];
     else base[key] = value instanceof Date ? value.toISOString().slice(0, 10) : value;
   }
   return base;

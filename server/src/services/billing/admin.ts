@@ -5,6 +5,12 @@ import { BOOLEAN_FEATURES, DEFAULT_BILLING_SETTINGS, FAMILIES, GROUP_LABELS, gro
 import { COUPON_AUDIENCES, COUPON_TYPES, CODE_PATTERN, needsApproval, normalizeCode } from "../../lib/billing/coupons";
 import { addDays, addMonths, extendEnd, graceEnd, istDate, startOfIstDay } from "../../lib/billing/dates";
 import { isTestKey } from "../../lib/razorpay";
+import { PRODUCT_ID_PATTERN } from "../../lib/billing/apple";
+import { GOOGLE_BASE_PLAN_PATTERN, GOOGLE_PRODUCT_PATTERN, netRevenue, revenueChannel, rowFor, type Channel } from "../../lib/billing/channels";
+import { clearChannelCache } from "./storeProducts";
+import { fingerprint } from "../../lib/billing/appleJws";
+import { appleRoots } from "./apple";
+import { playServiceAccount } from "./google";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
 import { billingMe } from "./account";
@@ -49,6 +55,22 @@ export async function dashboard(now = new Date()) {
   const in7 = startOfIstDay(addDays(istDate(now), 8));
   const in30 = startOfIstDay(addDays(istDate(now), 31));
   const day = new Date(now.getTime() - 86_400_000);
+  // Revenue by channel this month: Web, Android Play, Android Razorpay (choice screen), iOS.
+  const paidThis = await prisma.billingOrder.findMany({ where: { status: "PAID", paidAt: { gte: thisMonth } }, select: { channel: true, gateway: true, totalPaise: true, gstPaise: true, payments: { select: { feePaise: true } } } });
+  const byChannel = Object.fromEntries((["WEB", "ANDROID_PLAY", "ANDROID_RAZORPAY", "IOS"] as const).map((k) => [k, { orders: 0, paidPaise: 0, feePaise: 0, gstPaise: 0, netPaise: 0 }]));
+  for (const o of paidThis) {
+    const b = byChannel[revenueChannel(o.channel, o.gateway)]!;
+    const fee = o.payments.reduce((n, p) => n + num(p.feePaise), 0);
+    b.orders++;
+    b.paidPaise += num(o.totalPaise);
+    b.feePaise += fee;
+    b.gstPaise += num(o.gstPaise);
+    b.netPaise += netRevenue(num(o.totalPaise), fee, num(o.gstPaise));
+  }
+  const [storeFees, appleThis] = await Promise.all([
+    prisma.billingPayment.aggregate({ where: { status: { not: "FAILED" }, capturedAt: { gte: thisMonth } }, _sum: { feePaise: true } }),
+    prisma.billingPayment.aggregate({ where: { source: "APPLE", status: { not: "FAILED" }, capturedAt: { gte: thisMonth } }, _sum: { amountPaise: true }, _count: { _all: true } }),
+  ]);
   const [subs, versions, revThis, revLast, refundsThis, renew7, renew30, grace, expired30, failed24, pendingRefunds, webhookFailed, freeInUse, newPaid, creds] = await Promise.all([
     prisma.billingSubscription.groupBy({ by: ["planVersionId", "status"], where: { status: { in: ["ACTIVE", "GRACE"] } }, _count: { _all: true } }),
     prisma.billingPlanVersion.findMany({ include: { plan: true } }),
@@ -87,11 +109,56 @@ export async function dashboard(now = new Date()) {
       refundsThisMonthPaise: num(refundsThis._sum.amountPaise),
       refundsThisMonth: refundsThis._count._all,
       newPaidThisMonth: newPaid,
+      /** App Store sales this month and store commission (Apple fee %) recorded as a fee. */
+      appleThisMonthPaise: num(appleThis._sum.amountPaise),
+      appleThisMonthOrders: appleThis._count._all,
+      storeFeesThisMonthPaise: num(storeFees._sum.feePaise),
     },
+    /** This month: paid, store / service fee, GST, net (= paid minus fee minus GST) per channel. */
+    revenueByChannel: byChannel,
     plans: [...byPlan.values()],
     renewals: { next7Days: renew7, next30Days: renew30, inGrace: grace, expiredLast30Days: expired30 },
     attention: { failedPayments24h: failed24, pendingRefunds, webhookFailures24h: webhookFailed },
     freeSlotsInUse: freeInUse,
+  };
+}
+
+/**
+ * Monthly Google report: Play Billing purchases, and Razorpay payments picked on Google's choice screen
+ * (reported as external transactions; Google invoices its service fee, 4 points lower than Play).
+ */
+export async function googleReport(month: string) {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m) throw new AdminError("INVALID", "Month must look like 2026-12.");
+  const from = startOfIstDay(`${m[1]}-${m[2]}-01`);
+  const next = Number(m[2]) === 12 ? `${Number(m[1]) + 1}-01-01` : `${m[1]}-${String(Number(m[2]) + 1).padStart(2, "0")}-01`;
+  const to = startOfIstDay(next);
+  const s = await billingSettings();
+  const orders = await prisma.billingOrder.findMany({
+    where: { status: "PAID", paidAt: { gte: from, lt: to }, OR: [{ gateway: "GOOGLE_PLAY" }, { externalTransactionToken: { not: null } }] },
+    select: { gateway: true, totalPaise: true, taxablePaise: true, gstPaise: true, externalReportedAt: true, payments: { select: { feePaise: true, refundedPaise: true } } },
+  });
+  const play = orders.filter((o) => o.gateway === "GOOGLE_PLAY");
+  const alt = orders.filter((o) => o.gateway !== "GOOGLE_PLAY");
+  const sum = (rows: typeof orders, f: (o: (typeof orders)[number]) => number) => rows.reduce((n, o) => n + f(o), 0);
+  const fee = (o: (typeof orders)[number]) => o.payments.reduce((n, p) => n + num(p.feePaise), 0);
+  const refundsReported = await prisma.billingRefund.count({ where: { externalReportedAt: { gte: from, lt: to } } });
+  const refundsWaiting = await prisma.billingRefund.count({ where: { status: "PROCESSED", externalReportedAt: null, payment: { order: { externalTransactionToken: { not: null } } } } });
+  return {
+    month,
+    playFeePercent: s.google_fee_percent,
+    alternativeFeePercent: Math.max(0, s.google_fee_percent - 4),
+    play: { orders: play.length, paidPaise: sum(play, (o) => num(o.totalPaise)), feePaise: sum(play, fee), gstPaise: sum(play, (o) => num(o.gstPaise)) },
+    userChoice: {
+      orders: alt.length,
+      paidPaise: sum(alt, (o) => num(o.totalPaise)),
+      preTaxPaise: sum(alt, (o) => num(o.taxablePaise)),
+      serviceFeePaise: sum(alt, fee),
+      reported: alt.filter((o) => o.externalReportedAt).length,
+      waitingToReport: alt.filter((o) => !o.externalReportedAt).length,
+      refundsReported,
+      refundsWaiting,
+    },
   };
 }
 
@@ -101,14 +168,37 @@ export async function listPlans() {
   const plans = await prisma.billingPlan.findMany({ orderBy: [{ family: "asc" }, { sortOrder: "asc" }], include: { versions: { orderBy: { version: "desc" } } } });
   const counts = await prisma.billingSubscription.groupBy({ by: ["planVersionId"], where: { status: { in: ["ACTIVE", "GRACE"] } }, _count: { _all: true } });
   const addons = await prisma.billingAddon.findMany({ orderBy: { code: "asc" } });
+  const store = await prisma.planPeriodStoreProduct.findMany();
+  const priceRows = await prisma.planPeriodPrice.findMany();
+  const s = await billingSettings();
   const now = new Date();
   return {
+    appleProductPrefix: s.apple_product_prefix,
+    gstPercent: s.gst_percent,
     plans: plans.map((p) => {
       const current = p.versions.find((v) => v.effectiveFrom <= now) ?? null;
       const upcoming = p.versions.find((v) => v.effectiveFrom > now) ?? null;
       const shape = (v: (typeof p.versions)[number]) => ({ id: v.id, version: v.version, unitLimit: v.unitLimit, propertyTypes: versionTypes(v), features: v.features, periods: versionPeriods(v), effectiveFrom: v.effectiveFrom, createdAt: v.createdAt, subscribers: counts.find((c) => c.planVersionId === v.id)?._count._all ?? 0 });
       const subscribers = p.versions.reduce((n, v) => n + (counts.find((c) => c.planVersionId === v.id)?._count._all ?? 0), 0);
-      return { code: p.code, name: p.name, family: p.family, description: p.description, isActive: p.isActive, sortOrder: p.sortOrder, subscribers, current: current ? shape(current) : null, upcoming: upcoming ? shape(upcoming) : null, versions: p.versions.map(shape) };
+      // Per period and channel: price in force (null = same as web), on / off, upcoming change, store ids.
+      const periods = current ? versionPeriods(current) : [];
+      const channels = periods.map((per) => {
+        const one = (ch: Channel) => {
+          const row = rowFor(priceRows, p.code, per.months, ch, now);
+          const next = priceRows.filter((r) => r.planCode === p.code && r.periodMonths === per.months && r.channel === ch && r.effectiveFrom > now).sort((a, b) => a.effectiveFrom.getTime() - b.effectiveFrom.getTime())[0];
+          return { pricePaise: row?.pricePaise ?? null, active: row ? row.active : true, savePercent: row?.savePercent ?? null, upcoming: next ? { pricePaise: next.pricePaise, active: next.active, effectiveFrom: next.effectiveFrom } : null };
+        };
+        const g = store.find((x) => x.planCode === p.code && x.periodMonths === per.months && x.platform === "GOOGLE");
+        const a = store.find((x) => x.planCode === p.code && x.periodMonths === per.months && x.platform === "APPLE");
+        return {
+          months: per.months,
+          webPricePaise: per.pricePaise,
+          web: one("WEB"),
+          android: { ...one("ANDROID"), productId: g?.productId ?? null, basePlanId: g?.basePlanId ?? null, storeActive: g?.active ?? false },
+          ios: { ...one("IOS"), productId: a?.productId ?? null, storeActive: a?.active ?? false },
+        };
+      });
+      return { code: p.code, name: p.name, family: p.family, description: p.description, isActive: p.isActive, sortOrder: p.sortOrder, subscribers, channels, current: current ? shape(current) : null, upcoming: upcoming ? shape(upcoming) : null, versions: p.versions.map(shape) };
     }),
     addons: addons.map((a) => ({ code: a.code, name: a.name, pricePaise: num(a.pricePaise), isActive: a.isActive, meta: a.meta })),
     featureKeys: { boolean: BOOLEAN_FEATURES, number: NUMBER_FEATURES },
@@ -203,6 +293,82 @@ export async function savePlan(staffId: string, code: string, input: z.infer<typ
     await billingAudit(tx, staffId, changed ? "plan.new_version" : "plan.update", "plan", code, { name: plan.name, isActive: plan.isActive, sortOrder: plan.sortOrder, ...before }, { name: input.name, isActive: input.isActive, sortOrder: input.sortOrder, ...(changed ? { version, ...pricing } : {}) }, input.reason);
     return { code, version, newVersion: changed };
   });
+}
+
+const channelPrice = z.object({ pricePaise: z.number().int().min(0).max(100_000_000).nullable(), active: z.boolean(), savePercent: z.number().int().min(0).max(90).nullable().optional() }).strict();
+export const channelsSchema = z
+  .object({
+    periods: z
+      .array(
+        z
+          .object({
+            months: z.number().int().min(1).max(60),
+            web: z.object({ active: z.boolean() }).strict(),
+            android: channelPrice.extend({ productId: z.string().trim().regex(GOOGLE_PRODUCT_PATTERN, "Play product id: lower case letters, numbers, . or _").nullable(), basePlanId: z.string().trim().regex(GOOGLE_BASE_PLAN_PATTERN, "Base plan id: lower case letters, numbers and -").nullable(), storeActive: z.boolean() }).strict(),
+            ios: channelPrice.extend({ productId: z.string().trim().regex(PRODUCT_ID_PATTERN, "App Store product id: letters, numbers, . or _").nullable(), storeActive: z.boolean() }).strict(),
+          })
+          .strict(),
+      )
+      .max(10),
+    /** When the new prices start (default now). Existing buyers keep what they paid. */
+    effectiveFrom: z.coerce.date().optional(),
+    reason: z.string().trim().min(5).max(500),
+  })
+  .strict();
+
+/**
+ * Billing > Plans > Channels: per period the Web on / off, Android and iOS prices (null = same as web),
+ * on / off per channel, Play product + base plan id and App Store product id. Audited.
+ */
+export async function saveChannels(staffId: string, code: string, input: z.infer<typeof channelsSchema>) {
+  const plan = await prisma.billingPlan.findUnique({ where: { code } });
+  if (!plan) throw new AdminError("NOT_FOUND", "Plan not found.");
+  const when = input.effectiveFrom ?? new Date();
+  const g = input.periods.filter((x) => x.android.productId && x.android.basePlanId).map((x) => `${x.android.productId}/${x.android.basePlanId}`);
+  const a = input.periods.map((x) => x.ios.productId).filter((x): x is string => !!x);
+  if (new Set(g).size !== g.length) throw new AdminError("INVALID", "Each Play base plan can be used for one period only.");
+  if (new Set(a).size !== a.length) throw new AdminError("INVALID", "Each App Store product id can be used once.");
+  for (const x of input.periods) if (!!x.android.productId !== !!x.android.basePlanId) throw new AdminError("INVALID", "Give both the Play product id and the base plan id, or neither.");
+  const others = await prisma.planPeriodStoreProduct.findMany({ where: { NOT: { planCode: code } } });
+  for (const x of input.periods) {
+    if (x.android.productId && others.some((o) => o.platform === "GOOGLE" && o.productId === x.android.productId && o.basePlanId === x.android.basePlanId)) throw new AdminError("CONFLICT", `${x.android.productId} ${x.android.basePlanId} is already used by another plan.`);
+    if (x.ios.productId && others.some((o) => o.platform === "APPLE" && o.productId === x.ios.productId)) throw new AdminError("CONFLICT", `${x.ios.productId} is already used by another plan.`);
+  }
+  const before = { prices: await prisma.planPeriodPrice.findMany({ where: { planCode: code } }), store: await prisma.planPeriodStoreProduct.findMany({ where: { planCode: code } }) };
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    for (const x of input.periods) {
+      for (const [ch, v] of [["WEB", { pricePaise: null, active: x.web.active, savePercent: null }], ["ANDROID", x.android], ["IOS", x.ios]] as const) {
+        const current = rowFor(before.prices, code, x.months, ch, now);
+        const same = (current?.pricePaise ?? null) === (v.pricePaise ?? null) && (current ? current.active : true) === v.active && (current?.savePercent ?? null) === (v.savePercent ?? null);
+        if (same) continue;
+        // "Same as web" and on: no row needed from now on.
+        // "Same as web" and on (or web switched back on): drop the rows; orders keep their frozen prices.
+        if (v.pricePaise == null && v.active) {
+          await tx.planPeriodPrice.deleteMany({ where: { planCode: code, periodMonths: x.months, channel: ch } });
+          continue;
+        }
+        const price = v.pricePaise ?? (await webPrice(tx, plan.id, x.months)) ?? 0;
+        await tx.planPeriodPrice.upsert({
+          where: { planCode_periodMonths_channel_effectiveFrom: { planCode: code, periodMonths: x.months, channel: ch, effectiveFrom: when } },
+          create: { planCode: code, periodMonths: x.months, channel: ch, pricePaise: price, savePercent: v.savePercent ?? null, active: v.active, effectiveFrom: when, createdById: staffId },
+          update: { pricePaise: price, savePercent: v.savePercent ?? null, active: v.active, createdById: staffId },
+        });
+      }
+      for (const [platform, id, base, on] of [["GOOGLE", x.android.productId, x.android.basePlanId ?? "", x.android.storeActive], ["APPLE", x.ios.productId, "", x.ios.storeActive]] as const) {
+        const where = { planCode_periodMonths_platform: { planCode: code, periodMonths: x.months, platform } };
+        if (!id) await tx.planPeriodStoreProduct.deleteMany({ where: { planCode: code, periodMonths: x.months, platform } });
+        else await tx.planPeriodStoreProduct.upsert({ where, create: { planCode: code, periodMonths: x.months, platform, productId: id, basePlanId: base, active: on }, update: { productId: id, basePlanId: base, active: on } });
+      }
+    }
+    await billingAudit(tx, staffId, "plan.channels", "plan", code, { prices: before.prices.length, store: before.store.map((b) => ({ platform: b.platform, months: b.periodMonths, productId: b.productId, basePlanId: b.basePlanId, active: b.active })) }, { periods: input.periods, effectiveFrom: when }, input.reason);
+  });
+  clearChannelCache();
+}
+
+async function webPrice(tx: Prisma.TransactionClient, planId: string, months: number): Promise<number | null> {
+  const v = await tx.billingPlanVersion.findFirst({ where: { planId, effectiveFrom: { lte: new Date() } }, orderBy: { version: "desc" } });
+  return v ? (versionPeriods(v).find((p) => p.months === months)?.pricePaise ?? null) : null;
 }
 
 export const addonEditSchema = z.object({ name: z.string().trim().min(2).max(80), pricePaise: z.number().int().min(0).max(100_000_000), isActive: z.boolean(), reason: z.string().trim().min(5).max(500) }).strict();
@@ -698,6 +864,8 @@ export async function staffCancel(staffId: string, userId: string, input: z.infe
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     await tx.billingSubscription.update({ where: { id: sub.id }, data: input.immediate ? { status: "CANCELLED", endsAt: now, graceEndsAt: now, autoRenew: false } : { cancelAtPeriodEnd: true, autoRenew: false } });
+    // Cancel now = ended: features off and plan allowances (reports included, free boosts) to 0.
+    if (input.immediate) await tx.billingAddonBalance.updateMany({ where: { source: "PLAN", sourceRef: sub.id }, data: { quantity: 0 } });
     await tx.billingSubscriptionEvent.create({ data: { subscriptionId: sub.id, type: "cancelled", data: { immediate: input.immediate, reason: input.reason }, actorType: "STAFF", actorId: staffId } });
     await billingAudit(tx, staffId, "subscription.cancel", "subscription", sub.id, { status: sub.status, endsAt: sub.endsAt }, { immediate: input.immediate }, input.reason);
   });
@@ -787,6 +955,9 @@ export async function listAudit(q: { entity?: string; entityId?: string; skip: n
 
 // ───── Settings ─────
 
+const SMS_T = z.string().trim().regex(/^[A-Za-z0-9]{6,40}$/, "Enter the MSG91 flow template id.").or(z.literal(""));
+const WA_T = z.string().trim().regex(/^[a-z0-9_]{1,512}$/, "Use the WhatsApp template name (lower case, numbers and _).").or(z.literal(""));
+
 export const settingsSchema = z
   .object({
     gst_percent: z.number().min(0).max(28),
@@ -809,6 +980,19 @@ export const settingsSchema = z
     sales_trial_limit_days: z.number().int().min(0).max(90),
     referral_reward_days: z.number().int().min(0).max(180),
     enforce: z.boolean(),
+    apple_bundle_id: z.string().trim().regex(/^[A-Za-z0-9.-]{3,155}$/, "Enter the iOS bundle id."),
+    apple_environments: z.array(z.enum(["Production", "Sandbox"])).min(1).max(2),
+    apple_fee_percent: z.number().min(0).max(50),
+    apple_product_prefix: z.string().trim().regex(/^[A-Za-z0-9._-]{3,100}$/),
+    google_package_name: z.string().trim().regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/, "Enter the Android package name."),
+    google_fee_percent: z.number().min(0).max(30),
+    android_price_uplift_percent: z.number().min(0).max(100),
+    ios_price_uplift_percent: z.number().min(0).max(100),
+    google_rtdn_audience: z.string().trim().max(300).refine((v) => v === "" || /^https:\/\//.test(v), "Use the https address of the RTDN endpoint."),
+    google_rtdn_email: z.string().trim().max(254).refine((v) => v === "" || z.email().safeParse(v).success, "Enter the push service account email."),
+    reminder_channels: z.object({ sms: z.boolean(), whatsapp: z.boolean(), email: z.boolean() }).strict(),
+    sms_templates: z.object({ PLAN_RENEW_REMINDER: SMS_T, PLAN_GRACE: SMS_T, PLAN_EXPIRED: SMS_T, FREE_ENDING: SMS_T }).partial().strict(),
+    whatsapp_templates: z.object({ PLAN_RENEW_REMINDER: WA_T, PLAN_GRACE: WA_T, PLAN_EXPIRED: WA_T, FREE_ENDING: WA_T }).partial().strict(),
   })
   .partial()
   .extend({ reason: z.string().trim().min(5).max(500) })
@@ -820,7 +1004,22 @@ export async function getSettings() {
   const has = (k: string) => !!rows.find((r) => r.key === k && r.value);
   const keyId = (rows.find((r) => r.key === "razorpay_key_id")?.value as string | undefined) ?? null;
   const creds = await razorpayCreds();
+  const appleRows = await prisma.billingSetting.findMany({ where: { key: { in: ["apple_issuer_id", "apple_key_id", "apple_private_key_enc"] } } });
+  const appleVal = (k: string) => (appleRows.find((r) => r.key === k)?.value as string | undefined) ?? null;
+  const rootsInstalled = appleRoots();
+  const sa = await playServiceAccount();
   return {
+    google: {
+      serviceAccount: sa ? { email: sa.client_email, source: (await prisma.billingSetting.findUnique({ where: { key: "google_service_account_enc" } })) ? "PORTAL" : "ENV" } : null,
+      rtdnUrl: "/api/v1/billing/google/rtdn",
+    },
+    apple: {
+      issuerId: appleVal("apple_issuer_id"),
+      keyId: appleVal("apple_key_id"),
+      privateKeySet: !!appleVal("apple_private_key_enc"),
+      rootCertificates: rootsInstalled.map((c) => ({ subject: c.subject.replace(/\n/g, ", "), validTo: c.validTo, fingerprint: fingerprint(c) })),
+      notificationsUrl: "/api/v1/billing/apple/notifications",
+    },
     settings: s,
     defaults: DEFAULT_BILLING_SETTINGS,
     razorpay: {
@@ -846,6 +1045,42 @@ export async function updateSettings(staffId: string, input: z.infer<typeof sett
   await billingAudit(prisma, staffId, diff.enforce !== undefined ? (diff.enforce ? "settings.enforce_on" : "settings.enforce_off") : "settings.update", "settings", null, old, diff, reason);
   if (diff.enforce !== undefined) void syncListingVisibility(new Date(), true).catch(() => console.error("[billing] visibility sync failed"));
   return billingSettings();
+}
+
+export const appleKeysSchema = z
+  .object({
+    issuerId: z.string().trim().regex(/^[0-9a-fA-F-]{20,64}$/, "Enter the App Store Connect issuer id.").optional(),
+    keyId: z.string().trim().regex(/^[A-Z0-9]{8,20}$/, "Enter the 10 character key id.").optional(),
+    /** Contents of the .p8 file. Stored encrypted, never shown again. */
+    privateKey: z.string().trim().regex(/^-----BEGIN PRIVATE KEY-----[\s\S]+-----END PRIVATE KEY-----$/, "Paste the whole .p8 file, including the BEGIN and END lines.").max(4000).optional(),
+    reason: z.string().trim().min(5).max(500),
+  })
+  .strict();
+
+/** App Store Connect API key (for later lookups); the private key is encrypted. Never logged or returned. */
+export async function saveAppleKeys(staffId: string, input: z.infer<typeof appleKeysSchema>) {
+  const put = (key: string, value: string) => prisma.billingSetting.upsert({ where: { key }, create: { key, value, updatedById: staffId }, update: { value, updatedById: staffId } });
+  if (input.issuerId) await put("apple_issuer_id", input.issuerId);
+  if (input.keyId) await put("apple_key_id", input.keyId);
+  if (input.privateKey) await put("apple_private_key_enc", encryptText(input.privateKey));
+  await billingAudit(prisma, staffId, "settings.apple_keys", "settings", "apple", null, { issuerIdChanged: !!input.issuerId, keyIdChanged: !!input.keyId, privateKeyChanged: !!input.privateKey }, input.reason);
+  return getSettings();
+}
+
+export const googleKeySchema = z.object({ serviceAccountJson: z.string().trim().min(100).max(10_000), reason: z.string().trim().min(5).max(500) }).strict();
+
+/** Google Play service account key (JSON). Stored encrypted, never shown or logged. */
+export async function saveGoogleKey(staffId: string, input: z.infer<typeof googleKeySchema>) {
+  let j: { type?: string; client_email?: string; private_key?: string };
+  try {
+    j = JSON.parse(input.serviceAccountJson);
+  } catch {
+    throw new AdminError("INVALID", "Paste the whole service account JSON file.");
+  }
+  if (j.type !== "service_account" || !j.client_email || !j.private_key?.includes("PRIVATE KEY")) throw new AdminError("INVALID", "This isn't a service account key file.");
+  await prisma.billingSetting.upsert({ where: { key: "google_service_account_enc" }, create: { key: "google_service_account_enc", value: encryptText(input.serviceAccountJson), updatedById: staffId }, update: { value: encryptText(input.serviceAccountJson), updatedById: staffId } });
+  await billingAudit(prisma, staffId, "settings.google_key", "settings", "google", null, { changed: true }, input.reason);
+  return getSettings();
 }
 
 export const razorpaySchema = z

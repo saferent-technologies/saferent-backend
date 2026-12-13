@@ -6,6 +6,7 @@ import { syncPropertyCatalog } from "./properties/sync";
 import { syncRbacCatalog } from "./rbac/service";
 import { syncBillingCatalog } from "./services/billing/seed";
 import { backfillFreeSlots } from "./services/billing/backfill";
+import { seedStoreChannels } from "./services/billing/storeSeed";
 import { startJobs } from "./jobs";
 
 async function start(): Promise<void> {
@@ -21,6 +22,8 @@ async function start(): Promise<void> {
   await syncPropertyCatalog();
   // Landlord billing: default plans (version 1), add-ons and settings (only missing rows).
   await syncBillingCatalog();
+  // Android / iOS setup for every plan period (store ids + prices), once per period, so the apps show plans.
+  await seedStoreChannels().catch(() => console.error("[billing] store channel setup failed"));
   // One time: free slots for landlords who had properties before billing (background, idempotent).
   void backfillFreeSlots().catch(() => console.error("[billing] free slot backfill failed"));
 

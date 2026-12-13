@@ -6,6 +6,8 @@ import { AppError, toAppError } from "@/utils/errors";
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 interface RequestOptions {
+  /** Extra request headers (for example Idempotency-Key). */
+  headers?: Record<string, string>;
   method?: Method;
   body?: unknown;
   /** Send the Firebase ID token (default true). */
@@ -76,8 +78,8 @@ export function unwrap<T>(body: Envelope): T {
  * Calls the SafeRent API with the current Firebase ID token.
  * Every request is re-authorized on the server; errors become friendly AppErrors.
  */
-export async function request<T>(path: string, { method = "GET", body, auth: withAuth = true, query }: RequestOptions = {}): Promise<T> {
-  const response = await send(path, { method, headers: await headers(withAuth, true), body: body === undefined ? undefined : JSON.stringify(body) }, query);
+export async function request<T>(path: string, { method = "GET", body, auth: withAuth = true, query, headers: extra }: RequestOptions = {}): Promise<T> {
+  const response = await send(path, { method, headers: { ...(await headers(withAuth, true)), ...extra }, body: body === undefined ? undefined : JSON.stringify(body) }, query);
   return unwrap<T>((await response.json()) as Envelope);
 }
 

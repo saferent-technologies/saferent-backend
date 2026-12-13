@@ -98,6 +98,20 @@ const schema = z.object({
   // Serve the OpenAPI docs at /api/v1/docs (default: on, except in production)
   API_DOCS: z.enum(["true", "false"]).optional(),
 
+  // Messages outside the apps (plan reminders with the website renew link). "off" sends nothing,
+  // "console" prints the template name only. SMS via MSG91 Flow (DLT approved templates); WhatsApp via
+  // Meta Cloud API (approved templates). Template ids / names are set in Billing > Settings.
+  // Google Play Billing: service account JSON key file with Android Publisher access (keep it in
+  // server/certs/, never commit). The portal (Billing > Settings > Google Play) can hold it instead.
+  GOOGLE_PLAY_SERVICE_ACCOUNT_FILE: z.string().trim().optional(),
+  /** Secret for obfuscatedAccountId (HMAC of the user id). Falls back to OTP_PEPPER. */
+  PLAY_ACCOUNT_SECRET: z.string().trim().optional(),
+  SMS_PROVIDER: z.enum(["off", "console", "msg91"]).default("off"),
+  MSG91_AUTH_KEY: z.string().trim().optional(),
+  WHATSAPP_PROVIDER: z.enum(["off", "console", "meta"]).default("off"),
+  WHATSAPP_TOKEN: z.string().trim().optional(),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().trim().optional(),
+
   // Set to 1 when running behind a reverse proxy / load balancer (for correct client IPs)
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 });

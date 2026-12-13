@@ -75,6 +75,10 @@ export const VILLA_CONFIGURATIONS = ["B+G", "B+G+1", "G", "G+1", "G+2", "G+3", "
 export const DUPLEX_CONFIGURATIONS = ["G+1", "G+2", "CUSTOM"] as const;
 export const BHK_TYPES = ["1RK", "1BHK", "1.5BHK", "2BHK", "2.5BHK", "3BHK", "4BHK", "5BHK+"] as const;
 export const PG_TYPES = ["BOYS", "GIRLS", "CO_LIVING"] as const;
+export const PG_MEALS = ["BREAKFAST", "LUNCH", "DINNER"] as const;
+export const PG_FOOD_TYPES = ["VEG", "NON_VEG", "BOTH"] as const;
+export const PG_LAUNDRY = ["INCLUDED", "PAID", "NOT_AVAILABLE"] as const;
+export const PG_HOUSEKEEPING = ["DAILY", "ALTERNATE_DAYS", "WEEKLY", "NOT_AVAILABLE"] as const;
 export const SHARING_TYPES = ["SINGLE", "DOUBLE", "TRIPLE", "FOUR_SHARING", "CUSTOM"] as const;
 export const AREA_UNITS = ["SQFT", "SQYD", "SQM", "ACRE", "HECTARE"] as const;
 export const FACING = ["NORTH", "SOUTH", "EAST", "WEST", "NORTH_EAST", "NORTH_WEST", "SOUTH_EAST", "SOUTH_WEST", "NOT_DISCLOSED"] as const;
@@ -92,7 +96,7 @@ export type Structure = (typeof STRUCTURES)[number];
 export const UNIT_KINDS = ["FLAT", "VILLA", "HOUSE", "DUPLEX", "FARMHOUSE", "COMMERCIAL_SPACE", "PLOT"] as const;
 export type UnitKindValue = (typeof UNIT_KINDS)[number];
 
-export type FieldType = "text" | "textarea" | "integer" | "decimal" | "money" | "boolean" | "disclosure" | "select" | "date";
+export type FieldType = "text" | "textarea" | "integer" | "decimal" | "money" | "boolean" | "disclosure" | "select" | "multiselect" | "date";
 
 export interface FieldDef {
   key: string;
@@ -107,6 +111,10 @@ export interface FieldDef {
   help?: string;
   /** Required only when another field has a given value, e.g. customConfiguration when configuration = CUSTOM. */
   requiredWhen?: { field: string; equals: string };
+  /** Shown (and asked) only when another field has a given value, e.g. mealsIncluded when foodProvided = YES. */
+  visibleWhen?: { field: string; equals: string };
+  /** Free text example shown in the box. */
+  placeholder?: string;
 }
 
 export interface PropertyTypeDef {
@@ -412,21 +420,34 @@ export const PROPERTY_TYPES: readonly PropertyTypeDef[] = [
   { key: "INDUSTRIAL_LAND", category: "LAND", label: "Industrial land", structure: "SINGLE_UNIT", unitKind: "PLOT", unitLabel: "Land parcel", listingTypes: ["RENT", "LEASE"], buildingFields: landBuilding, unitFields: landUnit },
 ];
 
+/**
+ * PG / hostel building: name, size, who it's for, food, services and house rules. No flat fields (BHK,
+ * carpet area …): rooms and beds are added separately, each with its own rent and amenities.
+ */
 function pgBuildingFields(nameLabel: string): FieldDef[] {
+  const whenFood = { field: "foodProvided", equals: "YES" };
   return [
     f.text("name", nameLabel, { required: true, maxLength: 150 }),
-    f.select("pgType", "Type", PG_TYPES, { required: true }),
+    f.select("pgFor", "PG for", PG_TYPES, { required: true }),
     f.int("totalFloors", "Total floors", { required: true, max: 100 }),
     f.int("totalUnits", "Total rooms", { required: true, max: 5000 }),
     f.int("totalBedCapacity", "Total bed capacity", { max: 20000, help: "Available beds are always calculated from the actual bed records." }),
-    f.yesNo("foodAvailable", "Food available"),
-    f.yesNo("wifiAvailable", "Wi-Fi"),
-    f.yesNo("washingMachineAvailable", "Washing machine"),
-    f.yesNo("securityAvailable", "Security"),
-    f.yesNo("cctvAvailable", "CCTV"),
-    f.yesNo("parkingAvailable", "Parking"),
+    f.yesNo("foodProvided", "Food provided"),
+    { key: "mealsIncluded", label: "Meals included", type: "multiselect", options: PG_MEALS, visibleWhen: whenFood },
+    f.select("foodType", "Food type", PG_FOOD_TYPES, { visibleWhen: whenFood }),
+    f.yesNo("foodChargesIncluded", "Food charges included in rent"),
+    { key: "foodChargesMonthly", label: "Food charges per month (₹)", type: "money", visibleWhen: { field: "foodChargesIncluded", equals: "NO" } },
+    f.select("laundry", "Laundry", PG_LAUNDRY),
+    f.select("housekeeping", "Housekeeping", PG_HOUSEKEEPING),
+    f.text("gateClosingTime", "Gate closing time", { maxLength: 20, placeholder: "10:30 PM", help: "Leave empty if there is no closing time." }),
+    f.yesNo("wardenOnSite", "Warden on site"),
+    f.yesNo("cctv", "CCTV"),
+    f.int("minimumStayMonths", "Minimum stay (months)", { min: 0, max: 24 }),
   ];
 }
+
+/** PG building keys from before (still readable in old listings, ignored when an old app sends them). */
+export const RETIRED_PG_FIELDS = ["pgType", "foodAvailable", "wifiAvailable", "washingMachineAvailable", "securityAvailable", "cctvAvailable", "parkingAvailable"] as const;
 
 const TYPE_MAP = new Map(PROPERTY_TYPES.map((t) => [t.key, t]));
 
@@ -459,42 +480,68 @@ export function maxUnits(type: PropertyTypeDef, attributes: Record<string, unkno
 }
 
 // ───── Amenities ─────
+/** Where an amenity is added: BUILDING (common), UNIT (inside a flat / house / shop), PG_ROOM (inside a PG room). */
+export const AMENITY_SCOPES = ["BUILDING", "UNIT", "PG_ROOM"] as const;
+export type AmenityScope = (typeof AMENITY_SCOPES)[number];
+
 export interface AmenityDef {
   key: string;
   label: string;
   categories: readonly Category[];
+  scope: AmenityScope;
+  /** Only these property types (PG items). */
+  onlyTypes?: readonly string[];
+  /** Not for these types (a PG has its own item for it). */
+  exceptTypes?: readonly string[];
 }
 
 const ALL: readonly Category[] = ["RESIDENTIAL", "COMMERCIAL", "LAND"];
 const BUILT: readonly Category[] = ["RESIDENTIAL", "COMMERCIAL"];
 const RES: readonly Category[] = ["RESIDENTIAL"];
+const PG_KEYS = ["PG", "HOSTEL"] as const;
+const PG_ONLY = { categories: RES, onlyTypes: PG_KEYS };
 
 export const AMENITIES: readonly AmenityDef[] = [
-  { key: "LIFT", label: "Lift", categories: BUILT },
-  { key: "COVERED_PARKING", label: "Covered parking", categories: BUILT },
-  { key: "OPEN_PARKING", label: "Open parking", categories: ALL },
-  { key: "SECURITY", label: "Security", categories: ALL },
-  { key: "CCTV", label: "CCTV", categories: ALL },
-  { key: "GYM", label: "Gym", categories: RES },
-  { key: "SWIMMING_POOL", label: "Swimming pool", categories: RES },
-  { key: "GARDEN", label: "Garden", categories: RES },
-  { key: "CHILDRENS_PLAY_AREA", label: "Children's play area", categories: RES },
-  { key: "CLUBHOUSE", label: "Clubhouse", categories: RES },
-  { key: "POWER_BACKUP", label: "Power backup", categories: BUILT },
-  { key: "WATER_SUPPLY", label: "Water supply", categories: ALL },
-  { key: "HOUSEKEEPING", label: "Housekeeping", categories: BUILT },
-  { key: "WASTE_COLLECTION", label: "Waste collection", categories: BUILT },
-  { key: "INTERNET", label: "Internet", categories: BUILT },
-  { key: "WASHING_MACHINE", label: "Washing machine", categories: RES },
-  { key: "FURNISHED_KITCHEN", label: "Furnished kitchen", categories: RES },
-  { key: "AIR_CONDITIONING", label: "Air conditioning", categories: BUILT },
-  { key: "FIRE_SAFETY", label: "Fire safety", categories: BUILT },
-  { key: "CAFETERIA", label: "Cafeteria", categories: ["COMMERCIAL"] },
-  { key: "CONFERENCE_ROOM", label: "Conference room", categories: ["COMMERCIAL"] },
-  { key: "LOADING_BAY", label: "Loading bay", categories: ["COMMERCIAL"] },
-  { key: "FENCING", label: "Fencing", categories: ["LAND"] },
-  { key: "ROAD_ACCESS", label: "Road access", categories: ["LAND"] },
+  { key: "LIFT", label: "Lift", categories: BUILT, scope: "BUILDING" },
+  { key: "COVERED_PARKING", label: "Covered parking", categories: BUILT, scope: "BUILDING" },
+  { key: "OPEN_PARKING", label: "Open parking", categories: ALL, scope: "BUILDING" },
+  { key: "SECURITY", label: "Security", categories: ALL, scope: "BUILDING" },
+  { key: "CCTV", label: "CCTV", categories: ALL, scope: "BUILDING", exceptTypes: PG_KEYS },
+  { key: "GYM", label: "Gym", categories: RES, scope: "BUILDING" },
+  { key: "SWIMMING_POOL", label: "Swimming pool", categories: RES, scope: "BUILDING" },
+  { key: "GARDEN", label: "Garden", categories: RES, scope: "BUILDING" },
+  { key: "CHILDRENS_PLAY_AREA", label: "Children's play area", categories: RES, scope: "BUILDING", exceptTypes: PG_KEYS },
+  { key: "CLUBHOUSE", label: "Clubhouse", categories: RES, scope: "BUILDING", exceptTypes: PG_KEYS },
+  { key: "POWER_BACKUP", label: "Power backup", categories: BUILT, scope: "BUILDING", exceptTypes: PG_KEYS },
+  { key: "WATER_SUPPLY", label: "Water supply", categories: ALL, scope: "BUILDING" },
+  { key: "HOUSEKEEPING", label: "Housekeeping", categories: BUILT, scope: "BUILDING", exceptTypes: PG_KEYS },
+  { key: "WASTE_COLLECTION", label: "Waste collection", categories: BUILT, scope: "BUILDING" },
+  { key: "INTERNET", label: "Internet", categories: BUILT, scope: "UNIT", exceptTypes: PG_KEYS },
+  { key: "WASHING_MACHINE", label: "Washing machine", categories: RES, scope: "UNIT", exceptTypes: PG_KEYS },
+  { key: "FURNISHED_KITCHEN", label: "Furnished kitchen", categories: RES, scope: "UNIT", exceptTypes: PG_KEYS },
+  { key: "AIR_CONDITIONING", label: "Air conditioning", categories: BUILT, scope: "UNIT" },
+  { key: "FIRE_SAFETY", label: "Fire safety", categories: BUILT, scope: "BUILDING" },
+  { key: "CAFETERIA", label: "Cafeteria", categories: ["COMMERCIAL"], scope: "BUILDING" },
+  { key: "CONFERENCE_ROOM", label: "Conference room", categories: ["COMMERCIAL"], scope: "BUILDING" },
+  { key: "LOADING_BAY", label: "Loading bay", categories: ["COMMERCIAL"], scope: "BUILDING" },
+  { key: "FENCING", label: "Fencing", categories: ["LAND"], scope: "BUILDING" },
+  { key: "ROAD_ACCESS", label: "Road access", categories: ["LAND"], scope: "BUILDING" },
+  // PG / hostel
+  { key: "PG_MEALS", label: "Meals", ...PG_ONLY, scope: "BUILDING" },
+  { key: "PG_LAUNDRY", label: "Laundry", ...PG_ONLY, scope: "BUILDING" },
+  { key: "PG_HOUSEKEEPING", label: "Housekeeping", ...PG_ONLY, scope: "BUILDING" },
+  { key: "PG_HOT_WATER", label: "Hot water", ...PG_ONLY, scope: "PG_ROOM" },
+  { key: "PG_WIFI", label: "Wi-Fi", ...PG_ONLY, scope: "BUILDING" },
+  { key: "PG_POWER_BACKUP", label: "Power backup", ...PG_ONLY, scope: "BUILDING" },
+  { key: "PG_STUDY_TABLE", label: "Study table", ...PG_ONLY, scope: "PG_ROOM" },
+  { key: "PG_CUPBOARD", label: "Cupboard per bed", ...PG_ONLY, scope: "PG_ROOM" },
+  { key: "PG_COMMON_TV", label: "Common TV", ...PG_ONLY, scope: "BUILDING" },
 ];
+
+/** Property types an amenity applies to (its categories, narrowed by onlyTypes / exceptTypes). */
+export function amenityTypes(a: AmenityDef): string[] {
+  return PROPERTY_TYPES.filter((t) => a.categories.includes(t.category) && (!a.onlyTypes || a.onlyTypes.includes(t.key)) && !(a.exceptTypes ?? []).includes(t.key)).map((t) => t.key);
+}
 
 /** Default completeness weights (%). Overridable in platform_settings.completeness_weights. */
 export const DEFAULT_COMPLETENESS_WEIGHTS = {

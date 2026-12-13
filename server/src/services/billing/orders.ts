@@ -1,6 +1,6 @@
 import { Prisma, type BillingOrder, type BillingSubscription } from "@prisma/client";
 import type { BillingSettings, FeatureMap, Family } from "../../lib/billing/catalog";
-import { extendEnd, graceEnd, nextPeriodStart, periodEnd } from "../../lib/billing/dates";
+import { extendEnd, graceEnd, purchasePeriod } from "../../lib/billing/dates";
 import { methodOf, type GatewayPayment } from "../../lib/billing/gateway";
 import { notify } from "../../lib/notify";
 import { prisma } from "../../lib/prisma";
@@ -42,7 +42,10 @@ function orderItems(q: Quote) {
     targetIds: q.addon?.targetIds ?? [],
     startsAt: q.startsAt,
     endsAt: q.endsAt,
-    extraDays: q.coupon?.extraDays ?? 0,
+    extraDays: (q.coupon?.extraDays ?? 0) + (q.storeUpgrade?.creditDays ?? 0),
+    channel: q.channel,
+    /** Store upgrade: replaces the plan from now (no proration); see quote.storeUpgrade. */
+    storeUpgrade: !!q.storeUpgrade,
     listPaise: q.breakup.listPaise,
     tax: { cgstPaise: q.breakup.cgstPaise, sgstPaise: q.breakup.sgstPaise, igstPaise: q.breakup.igstPaise },
   };
@@ -83,6 +86,7 @@ export async function createCheckout(userId: string, input: QuoteInput, idempote
         totalPaise: big(total),
         couponId: q.coupon?.id ?? null,
         gateway: total > 0 ? "RAZORPAY" : "MANUAL",
+        channel: q.channel,
         status: "CREATED",
         expiresAt: new Date(Date.now() + settings.order_expiry_minutes * 60_000),
         idempotencyKey,
@@ -102,7 +106,7 @@ export async function createCheckout(userId: string, input: QuoteInput, idempote
     return checkoutView(updated, gateway!.publicKeyId);
   } catch (e) {
     await failOrder(order.id, "GATEWAY_ERROR");
-    console.error("[billing] gateway order failed", { orderId: order.id });
+    console.error("[billing] gateway order failed", { userId: order.userId });
     throw new CheckoutError("GATEWAY_ERROR", "We couldn't start the payment. Please try again.");
   }
 }
@@ -137,7 +141,7 @@ export async function verifyCheckout(userId: string, orderId: string, p: { payme
 /** Applies a gateway payment to our order: captured → fulfil; failed → fail; authorized → wait. */
 export async function settleFromGateway(order: BillingOrder, payment: GatewayPayment): Promise<BillingOrder> {
   if (payment.orderId !== order.gatewayOrderId || payment.amountPaise !== num(order.totalPaise) || payment.currency !== "INR") {
-    console.error("[billing] payment does not match order", { orderId: order.id });
+    console.error("[billing] payment does not match order", { userId: order.userId });
     throw new CheckoutError("PAYMENT_FAILED", "This payment doesn't match the order. Contact support.");
   }
   if (payment.status === "captured") {
@@ -149,13 +153,15 @@ export async function settleFromGateway(order: BillingOrder, payment: GatewayPay
   return prisma.billingOrder.findUniqueOrThrow({ where: { id: order.id } });
 }
 
-interface PaymentIn {
+export interface PaymentIn {
   gatewayPaymentId: string | null;
   method: string | null;
   amountPaise: number;
-  source: "RAZORPAY" | "MANUAL";
+  source: "RAZORPAY" | "MANUAL" | "APPLE" | "GOOGLE_PLAY";
   capturedAt: Date;
   rawStatus: string;
+  /** Store details (Apple): original transaction id, currency, environment, commission. */
+  store?: { originalTransactionId?: string | null; currency?: string | null; environment?: string | null; feePaise?: number; purchaseToken?: string | null; purchaseTokenHash?: string | null };
 }
 
 /**
@@ -169,8 +175,26 @@ export async function fulfillOrder(orderId: string, p: PaymentIn): Promise<{ ful
       const order = await tx.billingOrder.findUniqueOrThrow({ where: { id: orderId } });
       if (order.status === "PAID") return null;
       if (p.gatewayPaymentId && (await tx.billingPayment.findUnique({ where: { gatewayPaymentId: p.gatewayPaymentId } }))) return null;
+      if (p.store?.purchaseTokenHash && (await tx.billingPayment.findUnique({ where: { purchaseTokenHash: p.store.purchaseTokenHash } }))) return null;
       // A late payment for an expired / failed order is still honoured: the money was taken.
-      await tx.billingPayment.create({ data: { orderId, gatewayPaymentId: p.gatewayPaymentId, method: p.method, amountPaise: big(p.amountPaise), status: "CAPTURED", source: p.source, capturedAt: p.capturedAt, rawStatus: p.rawStatus } });
+      await tx.billingPayment.create({
+        data: {
+          orderId,
+          gatewayPaymentId: p.gatewayPaymentId,
+          method: p.method,
+          amountPaise: big(p.amountPaise),
+          status: "CAPTURED",
+          source: p.source,
+          capturedAt: p.capturedAt,
+          rawStatus: p.rawStatus,
+          originalTransactionId: p.store?.originalTransactionId ?? null,
+          currency: p.store?.currency ?? "INR",
+          environment: p.store?.environment ?? null,
+          feePaise: big(p.store?.feePaise ?? 0),
+          purchaseToken: p.store?.purchaseToken ?? null,
+          purchaseTokenHash: p.store?.purchaseTokenHash ?? null,
+        },
+      });
       const paidAt = p.capturedAt;
       await tx.billingOrder.update({ where: { id: orderId }, data: { status: "PAID", paidAt } });
       if (order.couponId) {
@@ -188,11 +212,17 @@ export async function fulfillOrder(orderId: string, p: PaymentIn): Promise<{ ful
     { timeout: 20_000 },
   );
   if (!result) return { fulfilled: false };
-  console.info("[billing] order paid", { orderId, purpose: result.order.purpose });
-  if (result.invoice) void renderInvoicePdf(result.invoice.id).catch(() => console.error("[billing] invoice pdf failed", { invoiceId: result.invoice!.id }));
-  await notify(result.order.userId, "Payment successful", result.order.purpose === "ADDON" ? "Your purchase is ready to use." : "Your SafeRent plan is active. Thank you!", "/billing", undefined, { type: "PAYMENT_SUCCESS", orderId });
-  await refreshListingVisibility(result.order.userId).catch(() => console.error("[billing] visibility refresh failed", { orderId }));
-  await rewardReferral(result.order.userId, settings).catch(() => console.error("[billing] referral reward failed", { orderId }));
+  console.info("[billing] order paid", { userId: result.order.userId, purpose: result.order.purpose, gateway: result.order.gateway });
+  if (result.invoice) void renderInvoicePdf(result.invoice.id).catch(() => console.error("[billing] invoice pdf failed", { userId: result.order.userId }));
+  // Activated inside the transaction above, so /billing/me shows it at once. Push data: type, family, planCode.
+  const plan = result.sub ? await prisma.billingPlanVersion.findUnique({ where: { id: result.sub.planVersionId }, select: { plan: { select: { code: true, family: true } } } }) : null;
+  await notify(result.order.userId, "Payment successful", result.order.purpose === "ADDON" ? "Your purchase is ready to use." : "Your SafeRent plan is active. Thank you!", "/billing", undefined, {
+    type: "PAYMENT_SUCCESS",
+    orderId,
+    ...(plan ? { family: result.sub!.family, planCode: plan.plan.code } : {}),
+  });
+  await refreshListingVisibility(result.order.userId).catch(() => console.error("[billing] visibility refresh failed", { userId: result.order.userId }));
+  await rewardReferral(result.order.userId, settings).catch(() => console.error("[billing] referral reward failed", { userId: result.order.userId }));
   return { fulfilled: true };
 }
 
@@ -221,17 +251,16 @@ async function applyOrder(tx: Prisma.TransactionClient, order: BillingOrder, now
   const version = await tx.billingPlanVersion.findUniqueOrThrow({ where: { id: items.planVersionId! } });
   const extra = items.extraDays ?? 0;
 
-  if (order.purpose === "UPGRADE" && sub) {
+  if (order.purpose === "UPGRADE" && sub && !items.storeUpgrade) {
     const s = await tx.billingSubscription.update({ where: { id: sub.id }, data: { planVersionId: version.id, periodPaidPaise: { increment: big(taxable) }, scheduledChange: Prisma.DbNull, ...(extra ? { endsAt: extendEnd(sub.endsAt, extra), graceEndsAt: graceEnd(extendEnd(sub.endsAt, extra), settings.grace_days) } : {}) } });
     await event(tx, s.id, "upgraded", { orderId: order.id, planVersionId: version.id }, actor);
     return s;
   }
   // NEW / RENEW. Early renewal (still ACTIVE, before the end) extends from the current end.
-  const early = order.purpose === "RENEW" && sub && sub.status === "ACTIVE" && sub.endsAt > now;
+  const period = purchasePeriod(sub, order.purpose, items.periodMonths!, extra, now);
+  const early = period.early;
   const startsAt = early ? sub!.startsAt : now;
-  const periodStart = early ? nextPeriodStart(sub!.endsAt) : now;
-  let endsAt = periodEnd(periodStart, items.periodMonths!);
-  if (extra) endsAt = extendEnd(endsAt, extra);
+  const endsAt = period.endsAt;
   const data = {
     planVersionId: version.id,
     status: "ACTIVE",
@@ -305,4 +334,4 @@ async function rewardReferral(userId: string, settings: BillingSettings): Promis
   }
 }
 
-export { orderItems };
+export { checkoutView, orderItems };

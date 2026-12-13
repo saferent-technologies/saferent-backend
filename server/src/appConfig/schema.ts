@@ -232,6 +232,11 @@ export const sections = {
         })
         .refine((f) => f.type !== "PERCENT" || f.value <= 5, { message: "A percentage fee can be at most 5%.", path: ["value"] })
         .default({ type: "NONE", value: 0, maxAmount: null }),
+      /**
+       * Kill switch for selling plans inside the apps (Android: Google Play with user choice billing;
+       * iOS: Apple In-App Purchase). On by default; false hides prices and Pay in that app.
+       */
+      inAppPlans: z.object({ android: on, ios: on }).default({ android: true, ios: true }),
     })
     .refine((p) => !p.enabled || p.upi || p.card || p.netbanking, { message: "Keep at least one payment method on, or switch payments off.", path: ["upi"] }),
 

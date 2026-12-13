@@ -241,3 +241,15 @@ describe("app configuration", () => {
     expect(appConfigSchema.shape.onboarding.safeParse({ screens: [{ id: "a", title: "A", buttonText: "x".repeat(31) }] }).success).toBe(false);
   });
 });
+
+describe("payments.inAppPlans (kill switch for store billing in the apps)", () => {
+  it("defaults to on for Android and iOS, also for configs saved before the switch existed", () => {
+    expect(defaultConfig().payments.inAppPlans).toEqual({ android: true, ios: true });
+    const old = { ...defaultConfig(), payments: { enabled: true, upi: true, card: true, netbanking: true, currency: "INR" } };
+    expect(normalizeStored(old).config.payments.inAppPlans).toEqual({ android: true, ios: true });
+  });
+  it("can be turned off per platform", () => {
+    const c = appConfigSchema.parse({ ...defaultConfig(), payments: { ...defaultConfig().payments, inAppPlans: { android: true, ios: false } } });
+    expect(c.payments.inAppPlans).toEqual({ android: true, ios: false });
+  });
+});

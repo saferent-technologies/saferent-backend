@@ -1,3 +1,4 @@
+import { effectiveStatus, liveStatus } from "../../lib/billing/allowances";
 import type { Prisma } from "@prisma/client";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { REASONS } from "../../config/constants";
@@ -59,7 +60,7 @@ export async function unitsBlock(ctx: Ctx, adding: number): Promise<Block | null
     // An apartment / building with no flats yet counts as 0 here (unitsOf rounds it up to 1).
     const counted = ctx.target.group === "PG" || (ctx.billingProperty?.units.length ?? 0) > 0 ? current : 0;
     if (counted + adding <= cap) return null;
-    return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(ctx.state.entitlements.offers, ctx.target), message: ctx.target.group === "PG" ? `The free plan covers up to ${cap} beds. Choose a plan to add more.` : "The free plan covers one unit. Choose a plan to add more." };
+    return { reason: "UNIT_LIMIT", suggestedPlan: suggestPlan(ctx.state.entitlements.offers, ctx.target), message: ctx.target.group === "PG" ? `You have reached the ${cap} bed limit of the free plan. Choose a plan to add more.` : "You have reached the 1 unit limit of the free plan. Choose a plan to add more." };
   }
   if (ctx.isFree) return null; // the free property doesn't count against a plan
   return checkUnitSlot(ctx.state.entitlements, ctx.target, adding, { freeClaimable: false });
@@ -126,9 +127,9 @@ export function requireAccountFeature(feature: BooleanFeature): RequestHandler {
         markPaidUse(state, state.entitlements.plans.find((p) => p.live && p.features[feature])?.planCode);
         return next();
       }
-      const anyExpired = state.subs.find((s) => s.status === "EXPIRED" || s.status === "CANCELLED");
+      const anyExpired = state.subs.find((s) => !liveStatus(effectiveStatus(s)));
       const offer = [...state.entitlements.offers].filter((o) => o.features[feature]).sort((a, b) => (a.family === "ALL" ? 1 : 0) - (b.family === "ALL" ? 1 : 0) || a.sortOrder - b.sortOrder)[0];
-      next(planRequiredError({ reason: anyExpired ? "EXPIRED" : "FEATURE", feature, suggestedPlan: anyExpired ? anyExpired.version.plan.code : (offer?.code ?? "COMPLETE"), message: anyExpired ? "Your plan has expired. Renew it to continue." : "Upgrade your plan to use this feature." }));
+      next(planRequiredError({ reason: anyExpired ? "EXPIRED" : "FEATURE", feature, suggestedPlan: anyExpired ? anyExpired.version.plan.code : (offer?.code ?? "COMPLETE"), message: anyExpired ? "Your plan has expired. Renew it to continue." : "This feature isn't included in your current plan. Upgrade to use it." }));
     })().catch(next);
   };
 }

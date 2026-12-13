@@ -82,6 +82,8 @@ async function publicPayload(origin: string) {
       netbanking: c.payments.netbanking,
       currency: c.payments.currency,
       convenienceFee: c.payments.convenienceFee,
+      /** Kill switch: false → that app hides plan prices and Pay. */
+      inAppPlans: { android: c.payments.inAppPlans.android, ios: c.payments.inAppPlans.ios },
       // Only the on/off state and limits — the key id is handed out per order, never here.
       minAmount: razorpay?.minAmount ?? null,
       maxAmount: razorpay?.maxAmount ?? null,

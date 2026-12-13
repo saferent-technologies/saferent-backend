@@ -67,3 +67,14 @@ export function periodDays(start: Date, end: Date): number {
 export function extendEnd(end: Date, days: number): Date {
   return endOfIstDay(addDays(istDate(end), days));
 }
+
+/**
+ * Dates of a bought period. An early renewal of a live (ACTIVE, not yet ended) plan starts right after
+ * its current end, so no paid day is lost; anything else (new, upgrade to new, grace, expired) starts now.
+ */
+export function purchasePeriod(sub: { status: string; endsAt: Date } | null | undefined, purpose: string, months: number, extraDays: number, now: Date): { startsAt: Date; endsAt: Date; early: boolean } {
+  const early = purpose === "RENEW" && !!sub && sub.status === "ACTIVE" && sub.endsAt > now;
+  const startsAt = early ? nextPeriodStart(sub!.endsAt) : now;
+  const end = periodEnd(startsAt, months);
+  return { startsAt, endsAt: extraDays ? extendEnd(end, extraDays) : end, early };
+}

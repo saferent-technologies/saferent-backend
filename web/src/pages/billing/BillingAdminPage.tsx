@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AlertTriangle, BadgePercent, CalendarClock, CreditCard, IndianRupee, Receipt, ShieldCheck, Users } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { PageHeader } from "@/components/PageHeader";
@@ -64,6 +65,65 @@ interface Dashboard {
   renewals: { next7Days: number; next30Days: number; inGrace: number; expiredLast30Days: number };
   attention: { failedPayments24h: number; pendingRefunds: number; webhookFailures24h: number };
   freeSlotsInUse: number;
+  revenueByChannel: Record<"WEB" | "ANDROID_PLAY" | "ANDROID_RAZORPAY" | "IOS", { orders: number; paidPaise: number; feePaise: number; gstPaise: number; netPaise: number }>;
+}
+
+const CHANNEL_LABELS: Array<[keyof Dashboard["revenueByChannel"], string]> = [
+  ["WEB", "Web (Razorpay)"],
+  ["ANDROID_PLAY", "Android (Google Play)"],
+  ["ANDROID_RAZORPAY", "Android (Razorpay, choice screen)"],
+  ["IOS", "iPhone (App Store)"],
+];
+
+interface GoogleReport {
+  month: string;
+  playFeePercent: number;
+  alternativeFeePercent: number;
+  play: { orders: number; paidPaise: number; feePaise: number; gstPaise: number };
+  userChoice: { orders: number; paidPaise: number; preTaxPaise: number; serviceFeePaise: number; reported: number; waitingToReport: number; refundsReported: number; refundsWaiting: number };
+}
+
+/** Revenue by channel (this month) and the monthly Google report (Play + user choice billing). */
+function ChannelRevenue({ data }: { data: Dashboard }) {
+  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
+  const g = useQuery(() => request<GoogleReport>("/admin/billing/google-report", { query: { month } }), [month]);
+  return (
+    <div className="grid gap-5 lg:grid-cols-2">
+      <section className="card p-5">
+        <h2 className="mb-3 font-semibold">Revenue by channel (this month)</h2>
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs uppercase text-muted"><tr><th className="py-2">Channel</th><th>Paid</th><th>Fee</th><th>GST</th><th>Net</th></tr></thead>
+          <tbody className="divide-y divide-line">
+            {CHANNEL_LABELS.map(([k, label]) => {
+              const r = data.revenueByChannel?.[k];
+              return <tr key={k}><td className="py-2"><span className="font-medium">{label}</span><span className="block text-xs text-muted">{r?.orders ?? 0} payments</span></td><td>{rupees(r?.paidPaise)}</td><td>{rupees(r?.feePaise)}</td><td>{rupees(r?.gstPaise)}</td><td className="font-semibold">{rupees(r?.netPaise)}</td></tr>;
+            })}
+          </tbody>
+        </table>
+        <p className="mt-2 text-xs text-muted">Net = paid minus store or service fee minus GST.</p>
+      </section>
+      <section className="card p-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="font-semibold">Google report</h2>
+          <input type="month" className="input w-40" value={month} onChange={(e) => setMonth(e.target.value)} />
+        </div>
+        {g.error ? <Alert kind="error">{g.error}</Alert> : !g.data ? <Spinner className="text-brand" /> : (
+          <div className="space-y-3 text-sm">
+            <div>
+              <p className="font-medium">Google Play Billing ({g.data.playFeePercent}% fee)</p>
+              <p className="text-muted">{g.data.play.orders} purchases · paid {rupees(g.data.play.paidPaise)} · fee {rupees(g.data.play.feePaise)}</p>
+            </div>
+            <div>
+              <p className="font-medium">Razorpay picked on the choice screen ({g.data.alternativeFeePercent}% service fee)</p>
+              <p className="text-muted">{g.data.userChoice.orders} payments · paid {rupees(g.data.userChoice.paidPaise)} · before GST {rupees(g.data.userChoice.preTaxPaise)} · service fee {rupees(g.data.userChoice.serviceFeePaise)}</p>
+              <p className="text-muted">Reported to Google: {g.data.userChoice.reported}. Waiting: {g.data.userChoice.waitingToReport}. Refunds reported: {g.data.userChoice.refundsReported}, waiting {g.data.userChoice.refundsWaiting}.</p>
+              {g.data.userChoice.waitingToReport > 0 && <Alert kind="warning" className="mt-2">Google needs each payment reported within 24 hours. The server retries every few minutes; check the Google Play key in Settings if this stays above 0.</Alert>}
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
 }
 
 function DashboardTab({ onOpen }: { onOpen: (t: Tab) => void }) {
@@ -86,6 +146,7 @@ function DashboardTab({ onOpen }: { onOpen: (t: Tab) => void }) {
         <StatCard label="Renewals due in 7 days" value={data.renewals.next7Days} icon={CalendarClock} tone="warning" hint={`${data.renewals.next30Days} in 30 days. ${data.renewals.inGrace} in grace`} />
         <StatCard label="Refunds this month" value={rupees(data.revenue.refundsThisMonthPaise)} icon={Receipt} tone="neutral" hint={`${data.revenue.refundsThisMonth} refunds`} />
       </div>
+      <ChannelRevenue data={data} />
       <div className="grid gap-5 lg:grid-cols-2">
         <section className="card p-5">
           <h2 className="mb-3 flex items-center gap-2 font-semibold"><CreditCard className="size-4 text-brand" />Plans</h2>

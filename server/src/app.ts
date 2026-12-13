@@ -21,7 +21,7 @@ app.get("/.well-known/assetlinks.json", serveAssetLinks);
 app.use(
   cors({
     origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)),
-    allowedHeaders: ["Authorization", "Content-Type", "X-Firebase-AppCheck", "X-Client-Platform", "X-Request-Id"],
+    allowedHeaders: ["Authorization", "Content-Type", "X-Firebase-AppCheck", "X-Client-Platform", "X-Request-Id", "Idempotency-Key"],
     exposedHeaders: ["X-Request-Id"],
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     maxAge: 600,
